@@ -1,15 +1,16 @@
-// Закрепление слов: три ступени — чтение, письмо, речь.
+// Закрепление слов: три ступени после тренажёра — чтение, на слух, сборка фразы.
 // Работает внутри index.html и пользуется его данными (S, save, speak и т. д.).
-// Ступень слова (card.cons.st): 0 узнаю → 1 понимаю → 2 пишу → 3 говорю.
+// Ступень слова (card.cons.st): 0 узнаю → 1 понимаю → 2 слышу → 3 строю.
+// Все задания проверяются автоматически: без микрофона и свободного ввода.
 (function () {
   "use strict";
 
-  const LV = ["узнаю", "понимаю", "пишу", "говорю"];
-  const LV_ICON = ["🙂", "📖", "✍️", "🗣️"];
+  const LV = ["узнаю", "понимаю", "слышу", "строю"];
+  const LV_ICON = ["🙂", "📖", "🎧", "🧩"];
   const TASK = [
     { name: "Чтение", icon: "📖" },
-    { name: "Письмо", icon: "✍️" },
-    { name: "Речь", icon: "🗣️" }
+    { name: "На слух", icon: "🎧" },
+    { name: "Сборка фразы", icon: "🧩" }
   ];
   const LOG_MAX = 300, PACK_MAX = 800;
   const RKEY = "english_reader_v1";
@@ -42,10 +43,6 @@
   .fb .r{font-size:17px;margin-top:6px}
   .fb s{color:var(--again);text-decoration:line-through}
   .fb u{color:var(--good);text-decoration:none;font-weight:600}
-  .mic{width:86px;height:86px;border-radius:50%;font-size:36px;padding:0;display:block;margin:18px auto 6px}
-  .mic.rec{background:var(--again);animation:pulse 1.2s infinite}
-  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(229,72,77,.45)}100%{box-shadow:0 0 0 18px rgba(229,72,77,0)}}
-  .live{min-height:26px;text-align:center;font-size:17px;color:var(--muted);font-style:italic;margin-top:6px}
   .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
   .btns>*{flex:1 1 140px}
   .logi{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}
@@ -53,7 +50,15 @@
   .logi .a{font-size:15px;margin:2px 0}
   .badge{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--line);color:var(--muted)}
   .up{padding:6px 0;border-bottom:1px solid var(--line)}
-  .up:last-child{border-bottom:none}`;
+  .up:last-child{border-bottom:none}
+  .play{width:86px;height:86px;border-radius:50%;font-size:34px;padding:0;display:block;margin:14px auto 4px}
+  .slot{min-height:56px;border:2px dashed var(--line);border-radius:12px;padding:8px;display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-content:flex-start}
+  .slot.ok{border-color:var(--good);border-style:solid}
+  .slot.bad{border-color:var(--again);border-style:solid}
+  .tiles{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .tile{background:var(--card);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:10px;font-weight:500;font-size:17px;box-shadow:var(--shadow)}
+  .slot .tile{background:var(--accent-soft);border-color:transparent}
+  .tile.used{visibility:hidden}`;
   const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 
   // ---------- данные ----------
@@ -63,11 +68,16 @@
   const reviewCards = () => S.cards.filter(c => c.state === "review");
   const eligible = () => { const now = Date.now(); return reviewCards().filter(c => cons(c).st < 3 && (cons(c).next || 0) <= now); };
   const sessionSize = () => S.settings.consN || 10;
-  const useMic = () => S.settings.consMic !== false;
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const pickOne = a => a[Math.floor(Math.random() * a.length)];
   const fmtDate = t => new Date(t).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 
+  // 13.11.2026: ступени «пишу» и «говорю» заменены на «слышу» и «строю»; слова с них возвращаются на «понимаю»
+  function migrate() {
+    if ((S.consV || 0) >= 2) return;
+    S.cards.forEach(c => { if (c.cons && c.cons.st >= 2) setCons(c, { st: 1, next: 0 }); });
+    S.consV = 2; save();
+  }
   // ---------- сравнение текста ----------
   const CONTR = [[/\bcan't\b/g, "cannot"], [/\bwon't\b/g, "will not"], [/\bshan't\b/g, "shall not"], [/n't\b/g, " not"],
     [/'re\b/g, " are"], [/'m\b/g, " am"], [/'ll\b/g, " will"], [/'ve\b/g, " have"], [/'d\b/g, " would"],
@@ -88,8 +98,6 @@
     return prev[n];
   }
   const words = s => norm(s).split(" ").filter(Boolean);
-  function sim(a, b) { const A = words(a), B = words(b); if (!A.length && !B.length) return 1; return 1 - lev(A, B) / Math.max(A.length, B.length); }
-  function charSim(a, b) { a = norm(a); b = norm(b); if (!a && !b) return 1; return 1 - lev(a, b) / Math.max(a.length, b.length); }
 
   // ---------- поиск слова в предложении (с учётом форм) ----------
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -145,6 +153,26 @@
     shuffle((field === "en" ? FILL_EN : FILL_RU).slice()).forEach(w => { if (out.length < n && !seen.has(w)) { seen.add(w); out.push(w); } });
     return out;
   }
+  const otherWord = (it, c) => String(it.w || "").toLowerCase().trim() !== c.en.toLowerCase().trim();
+  function distractRu(c, n) { // переводы чужих предложений из пакета
+    const seen = new Set(), out = [];
+    shuffle(((S.pack && S.pack.items) || []).filter(it => it.ru && otherWord(it, c))).forEach(it => {
+      if (out.length < n && !seen.has(it.ru)) { seen.add(it.ru); out.push(it.ru); }
+    });
+    return out;
+  }
+  // слова предложения для плиток: без знаков препинания по краям
+  function toks(s) {
+    const t = String(s || "").replace(/’/g, "'").split(/\s+/).map(w => w.replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "")).filter(Boolean);
+    if (t.length && !/^I('|$)/.test(t[0]) && t[0].slice(1) === t[0].slice(1).toLowerCase()) t[0] = t[0][0].toLowerCase() + t[0].slice(1);
+    return t;
+  }
+  function tileSet(parts) {
+    const tiles = parts.map((w, i) => ({ w, i }));
+    for (let k = 0; k < 6; k++) { shuffle(tiles); if (parts.length < 2 || tiles.some((x, j) => x.i !== j)) break; }
+    return tiles;
+  }
+  const okLen = s => { const n = toks(s).length; return n >= 3 && n <= 14; };
   function makeTask(c) {
     const s = cons(c).st, cl = clozeSents(c), pk = packItems(c);
     if (s === 0) {
@@ -156,129 +184,74 @@
       if (Math.random() < 0.5) return { k: "r-word", opts: shuffle([c.ru, ...distract(c, "ru", 3)]), right: c.ru };
       return { k: "r-back", opts: shuffle([c.en, ...distract(c, "en", 3)]), right: c.en };
     }
-    if (s === 1) {
-      if (pk.length) return { k: "w-tr", it: pickOne(pk) };
-      if (cl.length && Math.random() < 0.6) return { k: "w-gap", s: pickOne(cl) };
-      return { k: "w-free" };
+    if (s === 1) { // на слух
+      if (pk.length) {
+        const it = pickOne(pk), other = distractRu(c, 3);
+        if (other.length >= 2) return { k: "l-sent", say: it.en[0], it, opts: shuffle([it.ru, ...other]), right: it.ru };
+      }
+      if (cl.length) { const x = pickOne(cl); return { k: "l-word", say: x.en, s: x, opts: shuffle([c.en, ...distract(c, "en", 3)]), right: c.en }; }
+      return { k: "l-mean", say: c.en, opts: shuffle([c.ru, ...distract(c, "ru", 3)]), right: c.ru };
     }
-    if (pk.length) return { k: "s-tr", it: pickOne(pk) };
-    if (cl.length && Math.random() < 0.5) return { k: "s-gap", s: pickOne(cl) };
-    return { k: "s-free" };
+    // сборка фразы
+    const pk2 = pk.filter(it => okLen(it.en[0]));
+    if (pk2.length) { const it = pickOne(pk2); return { k: "b-sent", ru: it.ru, target: it.en[0], alts: it.en, tiles: tileSet(toks(it.en[0])) }; }
+    const cl2 = cl.filter(x => okLen(x.en));
+    if (cl2.length) { const x = pickOne(cl2); return { k: "b-sent", ru: "", target: x.en, alts: [x.en], tiles: tileSet(toks(x.en)) }; }
+    const multi = /\s/.test(c.en.trim());
+    const parts = multi ? toks(c.en) : c.en.trim().toLowerCase().split("");
+    return { k: "b-word", ru: c.ru, target: c.en.trim(), alts: [c.en.trim()], join: multi ? " " : "", tiles: tileSet(parts) };
   }
 
   // ---------- сессия ----------
   let run = null;      // { tasks, i, res: [] }
   let ui = {};         // состояние текущего задания
-  let rec = null;      // распознавание речи
 
   function start() {
     const list = eligible().sort((a, b) => lastRev(b) - lastRev(a)).slice(0, sessionSize());
     if (!list.length) { render(); return; }
     const tasks = shuffle(list.map(c => Object.assign({ cid: c.id, st: cons(c).st }, makeTask(c)))).sort((a, b) => a.st - b.st);
     run = { tasks, i: 0, res: [] };
-    ui = {}; render();
+    ui = {}; render(); autoPlay();
   }
-  function stop() { stopRec(); run = null; ui = {}; render(); }
+  function stop() { run = null; ui = {}; render(); }
   const curTask = () => run && run.tasks[run.i];
   const curCard = () => { const t = curTask(); return t && getCard(t.cid); };
 
-  // итог задания: pass — ступень вверх; fail — ошибка, слово раньше вернётся в тренажёр; hold — без изменений
+  // итог задания: pass — ступень вверх; fail — ошибка, слово раньше вернётся в тренажёр
   function finish(mode) {
     const c = curCard(), t = curTask(); if (!c || !t || ui.done) return;
     ui.done = true;
     const cs = cons(c), tomorrow = dayStart() + DAY, now = Date.now();
     if (mode === "pass") setCons(c, { st: Math.min(3, cs.st + 1), next: tomorrow, ok: cs.ok + 1, at: now });
-    else if (mode === "fail") {
+    else {
       setCons(c, { next: tomorrow, bad: cs.bad + 1, at: now });
       if (c.state === "review") { c.ivl = Math.max(1, Math.round(c.ivl * 0.6)); c.due = Math.min(c.due, tomorrow); }
-    } else setCons(c, { next: tomorrow, at: now });
+    }
     const d = day(); d.cons = (d.cons || 0) + 1;
     run.res.push({ cid: c.id, w: c.en, from: cs.st, mode });
     save();
   }
-  function logAns(ans, res, extra) {
+  const KIND = { r: "read", l: "listen", b: "build" };
+  function logAns(ans, res) { // в журнал для Claude попадают только ошибки сборки фраз
     const c = curCard(), t = curTask(); if (!c || !t) return;
     S.consLog = Array.isArray(S.consLog) ? S.consLog : [];
-    S.consLog.push(Object.assign({ id: uid(), at: Date.now(), w: c.en, ru: c.ru, kind: t.k[0] === "w" ? "write" : "speak", type: t.k.slice(2), a: ans, res }, promptOf(t, c), extra || {}));
+    S.consLog.push({ id: uid(), at: Date.now(), w: c.en, ru: c.ru, kind: KIND[t.k[0]], type: t.k.slice(2), a: ans, res,
+      q: t.ru ? t.ru : "Собрать: " + c.en, ref: t.target || "" });
     if (S.consLog.length > LOG_MAX) S.consLog = S.consLog.slice(-LOG_MAX);
   }
-  function promptOf(t, c) {
-    if (t.k.endsWith("-tr")) return { q: t.it.ru, ref: t.it.en[0] };
-    if (t.k.endsWith("-gap")) return { q: gapText(t.s), ref: t.s.en };
-    return { q: "Своё предложение со словом «" + c.en + "»", ref: c.ex || "" };
-  }
   function next() {
-    stopRec();
     if (!run) return;
     run.i++; ui = {};
-    render();
+    render(); autoPlay();
   }
-
-  // ---------- проверка ответов ----------
-  function judge(answers, refs, c, need) {
-    let bestV = null;
-    answers.forEach(ans => {
-      const has = !!findWord(ans, c.en);
-      let best = -1, ref = refs[0], ch = 0;
-      refs.forEach(r => { const s = sim(ans, r); if (s > best) { best = s; ref = r; } ch = Math.max(ch, charSim(ans, r)); });
-      let v = "bad";
-      if (refs.some(r => norm(r) === norm(ans))) v = "ok";
-      else if (has && (best >= need || ch >= 0.94)) v = "close";
-      const score = { ok: 3, close: 2, bad: 1 }[v] + best / 10;
-      if (!bestV || score > bestV.score) bestV = { v, ref, has, ans, score };
-    });
-    return bestV;
+  // озвучка для заданий на слух: запускается сразу после нажатия кнопки
+  function autoPlay() { const t = curTask(); if (t && t.say && !ui.res) setTimeout(() => sayIt(t.say, false), 150); }
+  function sayIt(text, slow) {
+    const r = S.settings.rate;
+    if (slow) S.settings.rate = Math.max(0.5, (r || 0.9) - 0.3);
+    speak(text);
+    S.settings.rate = r;
   }
-  function judgeGap(ans, t, c) {
-    const a = norm(ans), want = norm(t.s.m.text);
-    if (!a) return { v: "bad" };
-    if (a === want) return { v: "ok" };
-    if (findWord(ans, c.en) && words(ans).length === words(t.s.m.text).length) return { v: "form" };
-    const d = lev(a, want);
-    if (want.length >= 4 && d <= 1) return { v: "typo" };
-    return { v: "bad" };
-  }
-  // подсветка различий: лишние/неверные слова ответа и недостающие слова эталона
-  function diff(ans, ref) {
-    const A = String(ans).split(/\s+/).filter(Boolean), refSet = new Set(words(ref));
-    const ansSet = new Set(words(ans));
-    const a = A.map(w => { const n = norm(w); return n && !n.split(" ").every(x => refSet.has(x)) ? `<s>${esc(w)}</s>` : esc(w); }).join(" ");
-    const r = String(ref).split(/\s+/).filter(Boolean).map(w => { const n = norm(w); return n && !n.split(" ").every(x => ansSet.has(x)) ? `<u>${esc(w)}</u>` : esc(w); }).join(" ");
-    return { a, r };
-  }
-
-  // ---------- речь ----------
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const MIC_ERR = {
-    "not-allowed": "Нет доступа к микрофону. Разреши его для сайта в настройках браузера.",
-    "service-not-allowed": "Браузер не разрешает распознавание речи. Попробуй Chrome.",
-    "network": "Сервис распознавания речи недоступен. Попробуй включить VPN или ответь без микрофона.",
-    "no-speech": "Ничего не услышал. Нажми на микрофон и говори громче.",
-    "audio-capture": "Микрофон не найден.",
-    "unsupported": "Этот браузер не умеет распознавать речь. Открой сайт в Chrome или отвечай без микрофона.",
-    "language-not-supported": "Браузер не распознаёт английский. Попробуй Chrome."
-  };
-  function listen(onLive, onDone, onErr) {
-    if (!SR) { onErr("unsupported"); return; }
-    stopRec();
-    let r;
-    try { r = new SR(); } catch (e) { onErr("unsupported"); return; }
-    r.lang = S.settings.accent || "en-US"; r.interimResults = true; r.maxAlternatives = 3; r.continuous = false;
-    let finals = null, err = null;
-    r.onresult = e => {
-      let txt = ""; for (let i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript;
-      onLive(txt);
-      if (Array.from(e.results).every(x => x.isFinal)) {
-        finals = e.results.length === 1 ? Array.from(e.results[0]).map(a => a.transcript) : [txt];
-      }
-    };
-    r.onerror = e => { err = e.error; };
-    r.onend = () => { if (rec !== r) return; rec = null; if (finals && finals.some(x => x.trim())) onDone(finals.filter(x => x.trim())); else onErr(err || "no-speech"); };
-    rec = r;
-    try { r.start(); } catch (e) { rec = null; onErr("unsupported"); }
-  }
-  function stopRec() { if (rec) { const r = rec; try { r.stop(); } catch (e) {} } }
-  function abortRec() { if (rec) { const r = rec; rec = null; try { r.abort(); } catch (e) {} } }
 
   // ---------- отрисовка ----------
   const V = () => document.querySelector("#v-cons");
@@ -304,7 +277,7 @@
     const n = ladder(), el = eligible(), total = reviewCards().length, size = sessionSize();
     let html = `<div class="box"><h2>💪 Закрепление</h2>
       <div class="cons-ladder">${LV.map((t, i) => `<div><i>${LV_ICON[i]}</i><b>${n[i]}</b><span>${t}</span></div>`).join("")}</div>
-      <div class="cons-arrow">чтение → письмо → речь: каждое слово поднимается на ступень не чаще раза в день</div>
+      <div class="cons-arrow">чтение → на слух → сборка фразы: каждое слово поднимается на ступень не чаще раза в день</div>
       <div style="height:14px"></div>`;
     if (!S.cards.length || !total) {
       html += `<p class="muted center" style="margin:0">Сюда попадают слова, которые в тренажёре перешли на повторение (после первых дней изучения). Поучи слова, и они появятся здесь.</p>`;
@@ -314,7 +287,7 @@
       if (el.length > size) html += `<p class="muted center" style="margin:8px 0 0">Ещё ${el.length - size} ${plural(el.length - size, "слово ждёт", "слова ждут", "слов ждут")}: после этого круга можно пройти ещё один.</p>`;
     } else {
       const done = n[3] === total;
-      html += `<p class="center" style="margin:0">✅ На сегодня всё!</p><p class="muted center" style="margin-bottom:0">${done ? "Все слова на повторении уже на ступени «говорю»." : "Слова, которые сегодня поднялись на ступень, ждут следующую до завтра."}</p>`;
+      html += `<p class="center" style="margin:0">✅ На сегодня всё!</p><p class="muted center" style="margin-bottom:0">${done ? `Все слова на повторении уже на ступени «${LV[3]}».` : "Слова, которые сегодня поднялись на ступень, ждут следующую до завтра."}</p>`;
     }
     html += `</div>`;
 
@@ -325,18 +298,16 @@
     html += `<div class="box"><h2>📦 Неделя с Claude</h2>
       <p class="muted" style="margin-top:0">${p
         ? `Задания от Claude загружены ${fmtDate(p.at)}: предложения для ${pw} ${plural(pw, "слова", "слов", "слов")}.`
-        : "Пока задания строятся из примеров к словам. Раз в неделю Claude проверит твои ответы и пришлёт новые предложения для перевода и текст недели."}
-      <br>Ответов ждут проверки: <b>${unsent}</b></p>
-      ${stale && (unsent || total) ? `<div class="hint">🗓️ Пора отправить неделю Claude: скопируй, вставь в чат с Claude, потом загрузи его ответ сюда.</div>` : ""}
+        : "Пока задания строятся из примеров к словам. Раз в неделю Claude присылает новые предложения для заданий и текст недели."}
+      <br>Ошибок для разбора: <b>${unsent}</b></p>
+      ${stale && total ? `<div class="hint">🗓️ Пора отправить неделю Claude: скопируй, вставь в чат с Claude, потом загрузи его ответ сюда.</div>` : ""}
       <button class="ghost wide" id="c-exp">📋 Скопировать для Claude</button><div style="height:8px"></div><button class="ghost wide" id="c-imp">📥 Вставить ответ Claude</button>
-      <div class="center" style="margin-top:6px"><button class="plain" id="c-log">🗂️ Мои ответы</button></div>
+      <div class="center" style="margin-top:6px"><button class="plain" id="c-log">🗂️ Мои ошибки</button></div>
     </div>`;
 
     html += `<div class="box"><h2>⚙️ Настройки закрепления</h2>
       <label for="c-n">Заданий за раз</label>
       <select id="c-n">${[6, 10, 15, 20].map(x => `<option value="${x}" ${x === size ? "selected" : ""}>${x}</option>`).join("")}</select>
-      <label class="row" style="gap:8px;color:var(--text);margin-top:12px"><input type="checkbox" id="c-mic" ${useMic() ? "checked" : ""} style="width:auto;flex:none"> Отвечать голосом через микрофон</label>
-      <div style="height:10px"></div><button class="ghost wide" id="c-test">🎤 Проверить микрофон</button>
     </div>`;
     v.innerHTML = html;
   }
@@ -351,26 +322,26 @@
   function renderTask() {
     const v = V(), t = curTask(), c = curCard();
     if (!c) { next(); return; }
-    let body = "";
-    const kind = t.k;
-    if (kind[0] === "r") body = readTask(t, c);
-    else if (kind[0] === "w") body = writeTask(t, c);
-    else body = speakTask(t, c);
+    const body = t.k[0] === "b" ? buildTask(t, c) : choiceTask(t, c);
     v.innerHTML = `<div class="box">${header(t, c)}${body}</div>
       <div class="center" style="margin-top:4px"><button class="plain" id="c-stop">Закончить сейчас</button></div>`;
-    const inp = v.querySelector("#c-in");
-    if (inp && !ui.res) setTimeout(() => inp.focus(), 30);
     const nx = v.querySelector("#c-next");
-    if (nx && !inp) setTimeout(() => nx.focus(), 30);
+    if (nx) setTimeout(() => nx.focus(), 30);
   }
 
-  // ----- чтение -----
-  function readTask(t, c) {
+  // ----- выбор ответа: чтение и на слух -----
+  function choiceTask(t, c) {
     let q = "";
     if (t.k === "r-gap") q = `<div class="cons-q">Какое слово пропущено?</div><div class="cons-s">${gapHtml(t.s)}</div>`;
     else if (t.k === "r-mean") q = `<div class="cons-q">Что значит выделенное слово?</div><div class="cons-s">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>`;
     else if (t.k === "r-word") q = `<div class="cons-q">Выбери перевод</div><div class="cons-w">${esc(c.en)}</div><div class="center">${sayBtn(c.en)}</div>`;
-    else q = `<div class="cons-q">Как это по-английски?</div><div class="cons-w">${esc(c.ru)}</div>`;
+    else if (t.k === "r-back") q = `<div class="cons-q">Как это по-английски?</div><div class="cons-w">${esc(c.ru)}</div>`;
+    else {
+      const ask = { "l-sent": "Послушай и выбери перевод", "l-word": "Послушай предложение. Какое слово из твоего списка в нём прозвучало?", "l-mean": "Послушай слово и выбери перевод" }[t.k];
+      q = `<div class="cons-q">${ask}</div>
+        <button class="play" id="c-play" aria-label="Послушать ещё раз">🔊</button>
+        <div class="center"><button class="plain" id="c-slow">🐢 Медленнее</button></div>`;
+    }
     const opts = `<div class="opts">${t.opts.map((o, i) => {
       let cls = "opt";
       if (ui.res) { if (o === t.right) cls += " right"; else if (i === ui.pick) cls += " wrong"; }
@@ -379,173 +350,55 @@
     let fb = "";
     if (ui.res) {
       const ok = ui.res === "ok";
-      const sent = t.s ? `<div class="r">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>${t.s.ru ? `<div class="muted">${esc(t.s.ru)}</div>` : ""}` : "";
+      let sent = "";
+      if (t.s) sent = `<div class="r">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>${t.s.ru ? `<div class="muted">${esc(t.s.ru)}</div>` : ""}`;
+      else if (t.it) sent = `<div class="r">${esc(t.it.en[0])} ${sayBtn(t.it.en[0])}</div><div class="muted">${esc(t.it.ru)}</div>`;
+      const nextLv = LV[t.st + 2];
       fb = `<div class="fb ${ok ? "ok" : "bad"}">${ok ? "✅ Верно!" : "❌ Не то."} <b>${esc(c.en)}</b> — ${esc(c.ru)}${sent}
-        ${ok ? `<div class="muted" style="margin-top:6px">Ступень «${LV[1]}» пройдена. Следующая — письмо, завтра или позже.</div>` : `<div class="muted" style="margin-top:6px">Слово вернётся в тренажёр завтра.</div>`}</div>
+        <div class="muted" style="margin-top:6px">${ok ? `Ступень «${LV[t.st + 1]}» пройдена.${nextLv ? ` Следующая — «${nextLv}», завтра или позже.` : ""}` : "Слово вернётся в тренажёр завтра."}</div></div>
         <div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
     }
     return q + opts + fb;
   }
   function chooseOpt(i) {
-    const t = curTask(); if (!t || ui.res || t.k[0] !== "r") return;
+    const t = curTask(); if (!t || ui.res || t.k[0] === "b") return;
     ui.pick = i; ui.res = t.opts[i] === t.right ? "ok" : "bad";
     finish(ui.res === "ok" ? "pass" : "fail");
     render();
   }
 
-  // ----- письмо -----
-  function writeTask(t, c) {
-    let q = "";
-    if (t.k === "w-tr") q = `<div class="cons-q">Переведи на английский</div><div class="cons-s">${esc(t.it.ru)}</div>
-        <div class="cons-hint">${ui.hint || ui.res ? `💡 Используй: <b>${esc(c.en)}</b> — ${esc(c.ru)}` : `<button class="plain" id="c-hint" style="padding:4px 0">💡 Подсказка</button>`}</div>`;
-    else if (t.k === "w-gap") q = `<div class="cons-q">Впиши пропущенное слово</div><div class="cons-s">${gapHtml(t.s)}</div><div class="cons-hint">💡 ${esc(c.ru)}</div>`;
-    else q = `<div class="cons-q">Напиши своё предложение со словом</div><div class="cons-w" style="font-size:26px">${esc(c.en)}</div><div class="center cons-hint">${esc(c.ru)}</div>
-        <div class="cons-hint" style="margin-top:10px">Лучше про себя или свою жизнь: так слово запомнится крепче.</div>`;
-    if (!ui.res) {
-      const ph = t.k === "w-gap" ? "слово" : "Type in English...";
-      return q + `<div style="height:14px"></div>
-        <input id="c-in" autocomplete="off" autocapitalize="${t.k === "w-gap" ? "off" : "sentences"}" autocorrect="off" spellcheck="false" placeholder="${ph}" value="${esc(ui.draft || "")}">
-        ${ui.warn ? `<div class="fb mid">${ui.warn}</div>` : ""}
-        <div style="height:12px"></div>
-        ${ui.warn ? `<div class="btns"><button class="ghost" id="c-fix">Исправлю</button><button id="c-send">Отправить как есть</button></div>` : `<button class="wide" id="c-check">Проверить</button>`}`;
+  // ----- сборка фразы из плиток -----
+  function buildTask(t, c) {
+    ui.pick = ui.pick || [];
+    const word = t.k === "b-word";
+    const q = word
+      ? `<div class="cons-q">Собери ${t.join ? "выражение" : "слово"}</div><div class="cons-s">${esc(t.ru)}</div>`
+      : t.ru ? `<div class="cons-q">Собери перевод из слов</div><div class="cons-s">${esc(t.ru)}</div><div class="cons-hint">💡 со словом <b>${esc(c.en)}</b> — ${esc(c.ru)}</div>`
+        : `<div class="cons-q">Собери предложение со словом <b>${esc(c.en)}</b></div><div class="cons-hint">💡 ${esc(c.ru)}</div>`;
+    const used = new Set(ui.pick);
+    const state = ui.res === "ok" ? " ok" : ui.res === "bad" ? " bad" : "";
+    const slot = `<div class="slot${state}">${ui.pick.map((ti, j) => `<button class="tile" data-slot="${j}" ${ui.res ? "disabled" : ""}>${esc(t.tiles[ti].w)}</button>`).join("")}</div>`;
+    if (ui.res) {
+      const ok = ui.res === "ok";
+      const nextLv = LV[t.st + 2];
+      return q + slot + `<div class="fb ${ok ? "ok" : "bad"}">${ok ? "✅ Верно!" : "❌ Правильно так:"}
+          <div class="r">${esc(t.target)} ${sayBtn(t.target)}</div>${!ok && t.alts.length > 1 ? `<div class="muted">Тоже верно: ${t.alts.slice(1).map(esc).join(" · ")}</div>` : ""}
+          <div class="muted" style="margin-top:6px">${ok ? `Ступень «${LV[t.st + 1]}» пройдена.${nextLv ? ` Следующая — «${nextLv}».` : " Это последняя ступень 🎉"}` : "Слово вернётся в тренажёр завтра."}</div></div>
+        <div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
     }
-    return q + `<div style="height:6px"></div>` + resultBlock(t, c);
+    const pool = `<div class="tiles">${t.tiles.map((x, i) => `<button class="tile${used.has(i) ? " used" : ""}" data-tile="${i}">${esc(x.w)}</button>`).join("")}</div>`;
+    const full = ui.pick.length === t.tiles.length;
+    return q + slot + pool + (ui.again ? `<div class="fb mid">🤔 Пока не так. Нажми на слово сверху, чтобы вернуть его, и попробуй ещё раз.</div>` : "")
+      + `<div class="btns"><button class="ghost" id="c-reset" ${ui.pick.length ? "" : "disabled"}>↺ Сбросить</button><button id="c-bcheck" ${full ? "" : "disabled"}>Проверить</button></div>`;
   }
-  function submitWrite(force) {
-    const t = curTask(), c = curCard(); if (!t || !c || ui.res) return;
-    const inp = document.querySelector("#c-in"); const ans = (inp ? inp.value : ui.draft || "").trim();
-    ui.draft = ans;
-    if (!ans) { toast("Сначала напиши ответ"); return; }
-    if (t.k === "w-gap") {
-      const r = judgeGap(ans, t, c); ui.ans = ans; ui.res = r.v;
-      if (r.v === "bad") { finish("fail"); logAns(ans, "bad"); }
-      else finish("pass");
-      render(); return;
-    }
-    if (!force) {
-      if (words(ans).length < 3) { ui.warn = "Получилось совсем коротко. Попробуй целое предложение: хотя бы 3–4 слова."; render(); return; }
-      if (!findWord(ans, c.en)) { ui.warn = `Не вижу в ответе слова «${esc(c.en)}». Если ты использовал другую форму (например, went вместо go), отправляй как есть.`; render(); return; }
-    }
-    ui.warn = ""; ui.ans = ans;
-    if (t.k === "w-tr") {
-      const j = judge([ans], t.it.en, c, 0.85);
-      ui.j = j; ui.res = j.v === "bad" ? "ask" : j.v;
-      if (j.v !== "bad") finish("pass");
-    } else ui.res = "free";
-    render();
-  }
-
-  // ----- речь -----
-  function speakTask(t, c) {
-    let q = "";
-    if (t.k === "s-tr") q = `<div class="cons-q">Скажи по-английски вслух</div><div class="cons-s">${esc(t.it.ru)}</div>
-        <div class="cons-hint">${ui.hint || ui.res ? `💡 Используй: <b>${esc(c.en)}</b> — ${esc(c.ru)}` : `<button class="plain" id="c-hint" style="padding:4px 0">💡 Подсказка</button>`}</div>`;
-    else if (t.k === "s-gap") q = `<div class="cons-q">Прочитай вслух всё предложение, вставив слово</div><div class="cons-s">${gapHtml(t.s)}</div><div class="cons-hint">💡 ${esc(c.ru)}</div>`;
-    else q = `<div class="cons-q">Скажи вслух своё предложение со словом</div><div class="cons-w" style="font-size:26px">${esc(c.en)}</div><div class="center cons-hint">${esc(c.ru)}</div>`;
-    if (ui.res) return q + `<div style="height:6px"></div>` + resultBlock(t, c);
-    const mic = useMic() && !ui.nomic;
-    if (mic) {
-      return q + `<button class="mic ${ui.rec ? "rec" : ""}" id="c-mic-go" aria-label="Говорить">${ui.rec ? "⏹" : "🎤"}</button>
-        <div class="live" id="c-live">${ui.rec ? esc(ui.live || "Слушаю…") : ui.err ? "" : "Нажми и говори"}</div>
-        ${ui.err ? `<div class="fb mid">${esc(ui.err)}</div>` : ""}
-        <div class="center" style="margin-top:8px"><button class="plain" id="c-nomic">🙊 Ответить без микрофона</button></div>`;
-    }
-    return q + `<div class="fb mid">Скажи ответ вслух, а потом сравни с образцом.</div>
-      <div style="height:12px"></div><button class="wide" id="c-reveal">${t.k.endsWith("free") ? "Я сказал" : "Показать ответ"}</button>`;
-  }
-  function toggleMic() {
-    const t = curTask(), c = curCard(); if (!t || !c || ui.res) return;
-    if (ui.rec) { stopRec(); return; }
-    if ("speechSynthesis" in window) speechSynthesis.cancel();
-    ui.rec = true; ui.err = ""; ui.live = ""; render();
-    listen(txt => {
-      ui.live = txt; const el = document.querySelector("#c-live"); if (el) el.textContent = txt;
-    }, alts => {
-      ui.rec = false; gradeSpeech(alts);
-    }, err => {
-      ui.rec = false;
-      if (err === "aborted") { render(); return; }
-      ui.err = MIC_ERR[err] || "Не получилось распознать речь (" + err + "). Попробуй ещё раз или ответь без микрофона.";
-      if (err === "unsupported") ui.nomic = true;
-      render();
-    });
-  }
-  function gradeSpeech(alts) {
-    const t = curTask(), c = curCard(); if (!t || !c) return;
-    ui.ans = alts[0]; ui.alts = alts;
-    if (t.k === "s-free") {
-      const good = alts.find(a => findWord(a, c.en) && words(a).length >= 3);
-      ui.ans = good || alts[0];
-      ui.res = good ? "free" : "ask-free";
-      render(); return;
-    }
-    const refs = t.k === "s-tr" ? t.it.en : [t.s.en];
-    const j = judge(alts, refs, c, t.k === "s-tr" ? 0.75 : 0.8);
-    ui.j = j; ui.ans = j.ans;
-    ui.res = j.v === "bad" ? "ask" : j.v;
-    if (j.v !== "bad") finish("pass");
-    render();
-  }
-
-  // ----- общий блок результата для письма и речи -----
-  function resultBlock(t, c) {
-    const speakK = t.k[0] === "s";
-    const nextBtn = `<div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
-    const ref = t.k.endsWith("-tr") ? (ui.j ? ui.j.ref : t.it.en[0]) : t.s ? t.s.en : "";
-    const refHtml = ref ? `<div class="r">${t.s ? markHtml(t.s) : esc(ref)} ${sayBtn(ref)}</div>` : "";
-    const others = t.k.endsWith("-tr") && t.it.en.length > 1 ? `<div class="muted" style="margin-top:6px">Тоже верно: ${t.it.en.filter(x => x !== ref).map(esc).join(" · ")}</div>` : "";
-    const youSaid = ui.ans ? `<div class="muted" style="margin-top:4px">${speakK ? "Распознано" : "Твой ответ"}: «${esc(ui.ans)}»</div>` : "";
-    const up = `<div class="muted" style="margin-top:6px">Ступень «${LV[t.st + 1]}» пройдена.</div>`;
-
-    if (ui.res === "ok") return `<div class="fb ok">✅ Отлично, точно как в образце!${refHtml}${others}${youSaid}${up}</div>` + nextBtn;
-    if (ui.res === "close") return `<div class="fb ok">✅ Засчитано! Сравни с образцом, разница небольшая:${refHtml}${others}${youSaid}${up}</div>` + nextBtn;
-    if (ui.res === "form") return `<div class="fb ok">✅ Слово верное. В этом предложении форма: <b>${esc(t.s.m.text)}</b>${refHtml}${up}</div>` + nextBtn;
-    if (ui.res === "typo") return `<div class="fb ok">✅ Засчитано, но есть опечатка: правильно <b>${esc(t.s.m.text)}</b>${refHtml}${up}</div>` + nextBtn;
-    if (ui.res === "bad") return `<div class="fb bad">❌ Правильно: <b>${esc(t.s.m.text)}</b>${refHtml}${youSaid}<div class="muted" style="margin-top:6px">Слово вернётся в тренажёр завтра.</div></div>` + nextBtn;
-
-    if (ui.res === "ask") { // не совпало с образцом: решает сам
-      const d = ui.ans ? diff(ui.ans, ref) : null;
-      const miss = ui.j && !ui.j.has ? `<div class="muted" style="margin-top:6px">⚠️ Не нашёл слово «${esc(c.en)}» в ответе.</div>` : "";
-      return `<div class="fb mid">🤔 Не совпало с образцом. Сравни:
-          ${d ? `<div class="r">${speakK ? "🗣️" : "✍️"} ${d.a}</div>` : ""}
-          <div class="r">✅ ${d ? d.r : esc(ref)} ${sayBtn(ref)}</div>${others}${miss}
-          <div class="muted" style="margin-top:6px">Если твой вариант тоже верный, Claude перепроверит его в конце недели.</div></div>
-        <div class="btns">
-          ${speakK && useMic() && !ui.nomic ? `<button class="ghost" id="c-retry">🔁 Ещё раз</button>` : ""}
-          <button class="ghost" id="c-self">${speakK ? "Распозналось криво, я сказал верно" : "Мой вариант тоже верный"}</button>
-          <button id="c-fail">Понял, ошибся</button>
-        </div>`;
-    }
-    if (ui.res === "self-done") return `<div class="fb ok">👍 Засчитано. Claude проверит этот ответ в конце недели.${refHtml}${up}</div>` + nextBtn;
-    if (ui.res === "fail-done") return `<div class="fb bad">Запомни образец:${refHtml}<div class="muted" style="margin-top:6px">Слово вернётся в тренажёр завтра, а эту ступень попробуешь снова.</div></div>` + nextBtn;
-
-    if (ui.res === "reveal") { // без микрофона
-      if (t.k === "s-free") return `<div class="fb mid">Сказал предложение со словом «${esc(c.en)}»? Тогда засчитываем.${c.ex ? `<div class="r">Пример: ${esc(c.ex)} ${sayBtn(c.ex)}</div>` : ""}</div>
-        <div class="btns"><button class="ghost" id="c-hold">🤔 Не получилось</button><button id="c-sok">✅ Сказал</button></div>`;
-      return `<div class="fb mid">Сравни со своим ответом:${refHtml}${others}</div>
-        <div class="btns"><button class="ghost" id="c-nfail">❌ Сказал не так</button><button id="c-nok">✅ Сказал так же</button></div>`;
-    }
-    if (ui.res === "free" || ui.res === "ask-free") {
-      const warn = ui.res === "ask-free" ? `<div class="muted" style="margin-top:6px">⚠️ Не расслышал в ответе слово «${esc(c.en)}».</div>` : "";
-      const ex = c.ex ? `<div class="r" style="font-size:15px">Пример из словаря: ${esc(c.ex)} ${sayBtn(c.ex)}</div>` : "";
-      return `<div class="fb mid">${speakK ? "🗣️ Распознано" : "✍️ Твоё предложение"}: <div class="r">«${esc(ui.ans)}»</div>${warn}${ex}
-          <div class="muted" style="margin-top:6px">Свободные ответы проверяет Claude в конце недели. Как тебе кажется, всё верно?</div></div>
-        <div class="btns">${speakK && useMic() && !ui.nomic ? `<button class="ghost" id="c-retry">🔁 Ещё раз</button>` : ""}
-          <button class="ghost" id="c-hold">🤔 Не уверен</button><button id="c-sure">✅ Думаю, верно</button></div>`;
-    }
-    if (ui.res === "free-done") return `<div class="fb ok">👍 Отправлено на недельную проверку.${ui.held ? " Ступень попробуем ещё раз в другой день." : up}</div>` + nextBtn;
-    return nextBtn;
-  }
-
-  function onResultAction(id) {
-    const t = curTask(); if (!t) return;
-    if (id === "c-self") { logAns(ui.ans || "", "self"); finish("pass"); ui.res = "self-done"; }
-    else if (id === "c-fail") { logAns(ui.ans || "", "bad"); finish("fail"); ui.res = "fail-done"; }
-    else if (id === "c-sure") { logAns(ui.ans || "", "free"); finish("pass"); ui.res = "free-done"; }
-    else if (id === "c-hold") { if (ui.ans) logAns(ui.ans, "unsure"); finish("hold"); ui.held = true; ui.res = "free-done"; }
-    else if (id === "c-sok" || id === "c-nok") { finish("pass"); ui.res = "self-done"; ui.nolog = true; }
-    else if (id === "c-nfail") { finish("fail"); ui.res = "fail-done"; }
-    else if (id === "c-retry") { ui.res = null; ui.ans = ""; ui.j = null; ui.live = ""; }
+  function builtText(t) { return ui.pick.map(i => t.tiles[i].w).join(t.join !== undefined ? t.join : " "); }
+  function checkBuild() {
+    const t = curTask(); if (!t || ui.res || t.k[0] !== "b" || ui.pick.length !== t.tiles.length) return;
+    const ans = builtText(t);
+    const good = t.k === "b-word" ? ans.toLowerCase() === t.target.toLowerCase() : t.alts.some(a => norm(a) === norm(ans));
+    if (good) { ui.res = "ok"; finish("pass"); }
+    else if (!ui.again) { ui.again = true; }   // одна попытка исправиться
+    else { ui.res = "bad"; logAns(ans, "bad"); finish("fail"); }
     render();
   }
 
@@ -569,18 +422,18 @@
     const log = (S.consLog || []).filter(e => e.at > sent);
     const list = reviewCards().filter(c => cons(c).st < 3)
       .sort((a, b) => (packItems(a).length - packItems(b).length) || (lastRev(b) - lastRev(a))).slice(0, 60);
-    const kindName = e => (e.kind === "write" ? "письмо" : "речь") + ", " + ({ tr: "перевод", gap: "пропуск", free: "своё предложение" }[e.type] || e.type);
+    const kindName = e => ({ write: "письмо", speak: "речь", listen: "на слух", build: "сборка фразы", read: "чтение" }[e.kind] || e.kind) + ", " + ({ tr: "перевод", gap: "пропуск", free: "своё предложение", sent: "предложение", word: "слово" }[e.type] || e.type);
     const resName = { self: "я счёл верным", bad: "я ошибся", free: "я думаю, верно", unsure: "не уверен" };
     let txt = `Привет, Claude! Это еженедельный пакет «Закрепление» из моего тренажёра английского (сайт voodyavg.github.io/english, мой уровень A2, иду к B1).
 
 Сделай, пожалуйста, две вещи.
 
-1) Проверь мои ответы из раздела «МОИ ОТВЕТЫ». По каждому ошибочному: моя фраза → исправленный вариант и коротко по-русски, в чём ошибка. Верные отметь ✅ одной строкой. В конце 2–3 главных совета, над чем мне поработать.
+1) Разбери мои ошибки из раздела «МОИ ОТВЕТЫ» (это задания, где я собирал фразу из слов и ошибся): мой вариант → правильный и коротко по-русски, почему именно так. В конце 2–3 главных совета, над чем мне поработать.
 
 2) Составь новый пакет заданий: один блок кода JSON строго в таком формате (без комментариев внутри):
 {"v":1,"made":"ГГГГ-ММ-ДД",
  "items":[{"w":"слово точно как в моём списке","ru":"предложение на русском","en":["основной перевод","другой верный вариант"]}],
- "again":["слова из моего списка, в которых я ошибался в ответах"],
+ "again":["слова из моего списка, в которых я ошибался"],
  "text":{"title":"Заголовок","level":"A2-B1","topic":"тема","text":"Текст...","glossary":[["слово","перевод","форма, как в тексте"]],"questions":[["Вопрос?",["вариант 1","вариант 2","вариант 3","вариант 4"],0,"e"]]}}
 
 Правила для items: по 2 предложения на каждое слово из списка «СЛОВА»; простые жизненные фразы на 6–14 слов, уровень A2–B1; поле "w" пиши точно как в списке; английское предложение должно содержать это слово (можно в другой форме); в "en" 2–4 верных варианта перевода, первый самый естественный.
@@ -590,14 +443,14 @@
 `;
     txt += list.length ? list.map(c => [c.en, c.ru, c.ex || "—", LV[cons(c).st]].join(" | ")).join("\n") : "(новых слов для заданий пока нет — сделай items пустым и просто текст недели)";
     txt += `\n\nМОИ ОТВЕТЫ (с прошлой отправки):\n`;
-    txt += log.length ? log.map((e, i) => `${i + 1}. [${kindName(e)}] слово: ${e.w} (${e.ru || ""})\n   задание: ${e.q}\n   мой ответ: «${e.a || "—"}»${e.ref ? `\n   образец: ${e.ref}` : ""}\n   моя оценка: ${resName[e.res] || e.res}`).join("\n") : "(ответов на проверку нет)";
+    txt += log.length ? log.map((e, i) => `${i + 1}. [${kindName(e)}] слово: ${e.w} (${e.ru || ""})\n   задание: ${e.q}\n   мой ответ: «${e.a || "—"}»${e.ref ? `\n   ${e.kind === "build" ? "правильно" : "образец"}: ${e.ref}` : ""}${e.kind === "build" ? "" : `\n   моя оценка: ${resName[e.res] || e.res}`}`).join("\n") : "(ошибок за неделю нет)";
     return { txt, words: list.length, answers: log.length };
   }
   function openExport() {
     const { txt, words: nw, answers } = exportText();
     S.consPending = Date.now(); save();
     $("#sheet").innerHTML = `<h2>Отправь это Claude</h2>
-      <p class="muted" style="margin-top:0">Внутри: ${nw} ${plural(nw, "слово", "слова", "слов")} для новых заданий и ${answers} ${plural(answers, "ответ", "ответа", "ответов")} на проверку. Скопируй, вставь в чат с Claude, а его ответ целиком загрузи кнопкой «📥 Вставить ответ».</p>
+      <p class="muted" style="margin-top:0">Внутри: ${nw} ${plural(nw, "слово", "слова", "слов")} для новых заданий и ${answers} ${plural(answers, "ошибку", "ошибки", "ошибок")} для разбора. Скопируй, вставь в чат с Claude, а его ответ целиком загрузи кнопкой «📥 Вставить ответ».</p>
       <textarea id="x-t" style="min-height:220px">${esc(txt)}</textarea>
       <div class="row" style="margin-top:12px"><button class="ghost" id="x-c">Закрыть</button><button id="x-copy">📋 Копировать</button></div>`;
     $("#ov").classList.add("on");
@@ -690,36 +543,13 @@
   function openLog() {
     const log = (S.consLog || []).slice().reverse().slice(0, 60), sent = S.consSent || 0;
     const badge = { self: "👍 засчитал сам", bad: "❌ ошибка", free: "✍️ своё", unsure: "🤔 не уверен" };
-    $("#sheet").innerHTML = `<h2>Мои ответы</h2>
-      ${log.length ? log.map(e => `<div class="logi"><div class="muted">${fmtDate(e.at)} · ${e.kind === "write" ? "✍️" : "🗣️"} <b style="color:var(--text)">${esc(e.w)}</b> · <span class="badge">${badge[e.res] || e.res}</span> ${e.at <= sent ? '<span class="badge">проверено Claude</span>' : ""}</div>
+    $("#sheet").innerHTML = `<h2>Мои ошибки</h2>
+      ${log.length ? log.map(e => `<div class="logi"><div class="muted">${fmtDate(e.at)} · ${{ write: "✍️", speak: "🗣️", build: "🧩", listen: "🎧" }[e.kind] || "📖"} <b style="color:var(--text)">${esc(e.w)}</b> · <span class="badge">${badge[e.res] || e.res}</span> ${e.at <= sent ? '<span class="badge">проверено Claude</span>' : ""}</div>
         <div class="muted">${esc(e.q)}</div><div class="a">«${esc(e.a || "—")}»</div>${e.ref && e.type !== "free" ? `<div class="muted">образец: ${esc(e.ref)}</div>` : ""}</div>`).join("")
-        : `<p class="muted">Пока пусто. Здесь будут ответы, которые стоит показать Claude: свои предложения и всё, что не совпало с образцом.</p>`}
+        : `<p class="muted">Пока пусто. Здесь будут фразы, которые не получилось собрать: Claude разберёт их в конце недели.</p>`}
       <div style="height:12px"></div><button class="wide ghost" id="lg-c">Закрыть</button>`;
     $("#ov").classList.add("on");
     $("#lg-c").onclick = closeSheet;
-  }
-
-  // ---------- проверка микрофона ----------
-  function openMicTest() {
-    $("#sheet").innerHTML = `<h2>🎤 Проверка микрофона</h2>
-      <p class="muted" style="margin-top:0">Нажми на микрофон и скажи: <b>Hello, how are you today?</b></p>
-      <button class="mic" id="m-go">🎤</button><div class="live" id="m-live"></div><div id="m-res"></div>
-      <div style="height:12px"></div><button class="wide ghost" id="m-c">Закрыть</button>`;
-    $("#ov").classList.add("on");
-    $("#m-c").onclick = () => { abortRec(); closeSheet(); };
-    $("#m-go").onclick = () => {
-      const b = $("#m-go"), live = $("#m-live"), res = $("#m-res");
-      if (rec) { stopRec(); return; }
-      b.classList.add("rec"); b.textContent = "⏹"; live.textContent = "Слушаю…"; res.innerHTML = "";
-      listen(t => { live.textContent = t; }, alts => {
-        b.classList.remove("rec"); b.textContent = "🎤";
-        const s = sim(alts[0], "Hello, how are you today?");
-        res.innerHTML = `<div class="fb ok">✅ Микрофон работает! Распознано: «${esc(alts[0])}»${s < 0.8 ? "<br>Распознало неточно: попробуй говорить чуть медленнее и ближе к микрофону." : ""}</div>`;
-      }, err => {
-        b.classList.remove("rec"); b.textContent = "🎤"; live.textContent = "";
-        res.innerHTML = `<div class="fb bad">${esc(MIC_ERR[err] || "Ошибка: " + err)}</div>`;
-      });
-    };
   }
 
   // ---------- события ----------
@@ -727,6 +557,8 @@
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.sayText) { speak(b.dataset.sayText); return; }
     if (b.dataset.opt !== undefined) { chooseOpt(+b.dataset.opt); return; }
+    if (b.dataset.tile !== undefined) { const i = +b.dataset.tile; if (!ui.res && !(ui.pick || []).includes(i)) { ui.pick = (ui.pick || []).concat(i); render(); } return; }
+    if (b.dataset.slot !== undefined) { if (!ui.res) { ui.pick.splice(+b.dataset.slot, 1); render(); } return; }
     const id = b.id;
     if (id === "c-start" || id === "c-again") start();
     else if (id === "c-home") { run = null; render(); }
@@ -735,36 +567,21 @@
     else if (id === "c-exp") openExport();
     else if (id === "c-imp") openImport();
     else if (id === "c-log") openLog();
-    else if (id === "c-test") openMicTest();
-    else if (id === "c-hint") { ui.hint = true; const inp = document.querySelector("#c-in"); if (inp) ui.draft = inp.value; render(); }
-    else if (id === "c-check") submitWrite(false);
-    else if (id === "c-send") submitWrite(true);
-    else if (id === "c-fix") { ui.warn = ""; render(); }
-    else if (id === "c-mic-go") toggleMic();
-    else if (id === "c-nomic") { abortRec(); ui.rec = false; ui.nomic = true; ui.err = ""; render(); }
-    else if (id === "c-reveal") { ui.res = "reveal"; render(); }
-    else if (["c-self", "c-fail", "c-sure", "c-hold", "c-sok", "c-nok", "c-nfail", "c-retry"].includes(id)) onResultAction(id);
+    else if (id === "c-play" || id === "c-slow") { const t = curTask(); if (t && t.say) sayIt(t.say, id === "c-slow"); }
+    else if (id === "c-reset") { ui.pick = []; render(); }
+    else if (id === "c-bcheck") checkBuild();
   });
   document.querySelector("#v-cons").addEventListener("change", e => {
     if (e.target.id === "c-n") { S.settings.consN = +e.target.value; saveSet(); render(); }
-    if (e.target.id === "c-mic") { S.settings.consMic = e.target.checked; saveSet(); }
-  });
-  document.querySelector("#v-cons").addEventListener("input", e => {
-    if (e.target.id === "c-in") ui.draft = e.target.value;
   });
   document.addEventListener("keydown", e => {
     const v = V(); if (!v || !v.classList.contains("on") || !run || $("#ov").classList.contains("on")) return;
-    const inInput = e.target && e.target.id === "c-in";
-    if (e.key === "Enter") {
-      if (inInput) { e.preventDefault(); if (ui.warn) submitWrite(true); else submitWrite(false); return; }
-      const nx = v.querySelector("#c-next"); if (nx) { e.preventDefault(); next(); }
-      return;
-    }
-    if (!inInput && "1234".includes(e.key) && curTask() && curTask().k[0] === "r" && !ui.res) {
-      const i = +e.key - 1; if (i < curTask().opts.length) chooseOpt(i);
-    }
+    if (e.key === "Enter") { const nx = v.querySelector("#c-next"); if (nx) { e.preventDefault(); next(); } return; }
+    const t = curTask();
+    if ("1234".includes(e.key) && t && t.k[0] !== "b" && !ui.res) { const i = +e.key - 1; if (i < t.opts.length) chooseOpt(i); }
   });
 
+  migrate();
   window.Cons = {
     render,
     busy: () => !!run,
@@ -772,6 +589,6 @@
     stage: c => cons(c).st,
     LV, LV_ICON,
     // для автотестов
-    _t: { norm, sim, findWord, core, judge, judgeGap, parsePack, importPack, exportText, makeTask }
+    _t: { norm, findWord, core, toks, parsePack, importPack, exportText, makeTask, migrate }
   };
 })();
