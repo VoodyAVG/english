@@ -80,9 +80,12 @@
     [...(a.consLog || []), ...(b.consLog || [])].forEach(e => { if (e && e.id) lm.set(e.id, e); });
     const consLog = [...lm.values()].sort((x, y) => (x.at || 0) - (y.at || 0)).slice(-300);
     const pack = ((b.pack && b.pack.at) || 0) > ((a.pack && a.pack.at) || 0) ? b.pack : a.pack;
+    const bankSeen = { ...(b.bankSeen || {}), ...(a.bankSeen || {}) };
+    const bank = [...(a.bank || [])], bk = new Set(bank.map(x => String(x[0]).toLowerCase()));
+    (b.bank || []).forEach(x => { const k = String(x[0]).toLowerCase(); if (!bk.has(k)) { bk.add(k); bank.push(x); } });
     const newerSet = (b.setMod || 0) > (a.setMod || 0) ? b : a;
     return {
-      ...a, cards, deleted: del, days,
+      ...a, cards, deleted: del, days, bankSeen, bank, consV: Math.max(a.consV || 0, b.consV || 0) || undefined,
       settings: newerSet.settings || a.settings, setMod: Math.max(a.setMod || 0, b.setMod || 0),
       consLog, pack, consSent: Math.max(a.consSent || 0, b.consSent || 0) || undefined, consPending: Math.max(a.consPending || 0, b.consPending || 0) || undefined,
       lastBackup: Math.max(a.lastBackup || 0, b.lastBackup || 0) || undefined

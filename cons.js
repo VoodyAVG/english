@@ -1,17 +1,17 @@
-// Закрепление слов: три ступени после тренажёра — чтение, на слух, сборка фразы.
+// Закрепление слов: переводим слова из пассива в активный словарь.
 // Работает внутри index.html и пользуется его данными (S, save, speak и т. д.).
-// Ступень слова (card.cons.st): 0 узнаю → 1 понимаю → 2 слышу → 3 строю.
-// Все задания проверяются автоматически: без микрофона и свободного ввода.
+// Ступень слова (card.cons.st): 0 узнаю → 1 вспоминаю → 2 перевожу → 3 в речи.
+//  0→1: впиши слово в предложение сам (подсказка — первая буква), проверка точная;
+//  1→2: переведи фразу с русского вслух, открой образец и оцени себя;
+//  2→3: употреби слово в разговоре с Claude, он отметит это в разборе.
+// Каждую ступень нужно пройти 2 раза в разные дни (cons.hits).
 (function () {
   "use strict";
 
-  const LV = ["узнаю", "понимаю", "слышу", "строю"];
-  const LV_ICON = ["🙂", "📖", "🎧", "🧩"];
-  const TASK = [
-    { name: "Чтение", icon: "📖" },
-    { name: "На слух", icon: "🎧" },
-    { name: "Сборка фразы", icon: "🧩" }
-  ];
+  const LV = ["узнаю", "вспоминаю", "перевожу", "в речи"];
+  const LV_ICON = ["🙂", "✍️", "🗣️", "💬"];
+  const TASK = [{ name: "Вспомни слово", icon: "✍️" }, { name: "Переведи фразу", icon: "🗣️" }];
+  const NEED = 2;            // успешных дней на ступень
   const LOG_MAX = 300, PACK_MAX = 800;
   const RKEY = "english_reader_v1";
 
@@ -29,63 +29,50 @@
   .cons-q{font-size:15px;color:var(--muted);margin-bottom:8px}
   .cons-s{font-size:21px;line-height:1.5;margin-bottom:6px;word-break:break-word}
   .cons-s b{color:var(--accent)}
-  .cons-w{font-size:32px;font-weight:700;text-align:center;margin:10px 0 0}
+  .cons-ru{font-size:16px;color:var(--muted);margin-bottom:10px}
   .cons-hint{font-size:15px;color:var(--muted);margin-top:4px}
   .gap{display:inline-block;min-width:70px;border-bottom:2px solid var(--accent);color:var(--accent);text-align:center}
-  .opts{display:grid;gap:8px;margin-top:16px}
-  .opt{background:var(--bg);color:var(--text);border:1px solid var(--line);text-align:left;font-weight:500;padding:13px 14px}
-  .opt.right{background:var(--good);border-color:var(--good);color:#fff}
-  .opt.wrong{background:var(--again);border-color:var(--again);color:#fff}
   .fb{border-radius:12px;padding:12px 14px;margin-top:14px;font-size:15px}
   .fb.ok{background:rgba(47,158,91,.13)}
   .fb.bad{background:rgba(229,72,77,.12)}
   .fb.mid{background:rgba(232,137,12,.13)}
   .fb .r{font-size:17px;margin-top:6px}
-  .fb s{color:var(--again);text-decoration:line-through}
-  .fb u{color:var(--good);text-decoration:none;font-weight:600}
   .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-  .btns>*{flex:1 1 140px}
+  .btns>*{flex:1 1 90px}
+  .g-bad{background:var(--again)}.g-mid{background:var(--hard)}.g-ok{background:var(--good)}
+  .dots{letter-spacing:3px;font-size:13px;color:var(--muted)}
   .logi{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}
   .logi:last-child{border-bottom:none}
   .logi .a{font-size:15px;margin:2px 0}
   .badge{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--line);color:var(--muted)}
   .up{padding:6px 0;border-bottom:1px solid var(--line)}
   .up:last-child{border-bottom:none}
-  .play{width:86px;height:86px;border-radius:50%;font-size:34px;padding:0;display:block;margin:14px auto 4px}
-  .slot{min-height:56px;border:2px dashed var(--line);border-radius:12px;padding:8px;display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-content:flex-start}
-  .slot.ok{border-color:var(--good);border-style:solid}
-  .slot.bad{border-color:var(--again);border-style:solid}
-  .tiles{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-  .tile{background:var(--card);border:1px solid var(--line);color:var(--text);padding:9px 12px;border-radius:10px;font-weight:500;font-size:17px;box-shadow:var(--shadow)}
-  .slot .tile{background:var(--accent-soft);border-color:transparent}
-  .tile.used{visibility:hidden}`;
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+  .chips span{background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:4px 10px;font-size:14px;font-weight:600}`;
   const st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
 
   // ---------- данные ----------
-  const cons = c => Object.assign({ st: 0, next: 0, ok: 0, bad: 0 }, c.cons || {});
+  const cons = c => Object.assign({ st: 0, hits: 0, next: 0, ok: 0, bad: 0 }, c.cons || {});
   function setCons(c, patch) { c.cons = Object.assign(cons(c), patch); c.mod = Date.now(); }
   const lastRev = c => (c.due || 0) - (c.ivl || 0) * DAY;
   const reviewCards = () => S.cards.filter(c => c.state === "review");
-  const eligible = () => { const now = Date.now(); return reviewCards().filter(c => cons(c).st < 3 && (cons(c).next || 0) <= now); };
+  const eligible = () => { const now = Date.now(); return reviewCards().filter(c => cons(c).st < 2 && (cons(c).next || 0) <= now); };
+  const speechWords = () => reviewCards().filter(c => cons(c).st === 2);
   const sessionSize = () => S.settings.consN || 10;
   const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const pickOne = a => a[Math.floor(Math.random() * a.length)];
   const fmtDate = t => new Date(t).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 
-  // 13.11.2026: ступени «пишу» и «говорю» заменены на «слышу» и «строю»; слова с них возвращаются на «понимаю»
+  // 09.12.2026: новая лестница. Прошлые ступени тренировали узнавание, поэтому все слова начинают с «узнаю».
   function migrate() {
-    if ((S.consV || 0) >= 2) return;
-    S.cards.forEach(c => { if (c.cons && c.cons.st >= 2) setCons(c, { st: 1, next: 0 }); });
-    S.consV = 2; save();
+    if ((S.consV || 0) >= 3) return;
+    S.cards.forEach(c => { if (c.cons) setCons(c, { st: 0, hits: 0, next: 0 }); });
+    S.consV = 3; save();
   }
+
   // ---------- сравнение текста ----------
-  const CONTR = [[/\bcan't\b/g, "cannot"], [/\bwon't\b/g, "will not"], [/\bshan't\b/g, "shall not"], [/n't\b/g, " not"],
-    [/'re\b/g, " are"], [/'m\b/g, " am"], [/'ll\b/g, " will"], [/'ve\b/g, " have"], [/'d\b/g, " would"],
-    [/\b(it|that|what|there|he|she|who|here|where)'s\b/g, "$1 is"], [/\blet's\b/g, "let us"], [/\bcan not\b/g, "cannot"]];
   function norm(s) {
-    s = String(s || "").toLowerCase().replace(/[’‘`]/g, "'");
-    CONTR.forEach(([r, v]) => { s = s.replace(r, v); });
-    return s.replace(/[^a-z0-9' ]+/g, " ").replace(/(^|[^a-z])'+/g, "$1 ").replace(/'+(?![a-z])/g, " ").replace(/\s+/g, " ").trim();
+    return String(s || "").toLowerCase().replace(/[’‘`]/g, "'").replace(/[^a-z0-9' -]+/g, " ").replace(/\s+/g, " ").trim();
   }
   function lev(a, b) {
     const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
@@ -97,7 +84,6 @@
     }
     return prev[n];
   }
-  const words = s => norm(s).split(" ").filter(Boolean);
 
   // ---------- поиск слова в предложении (с учётом форм) ----------
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -138,127 +124,65 @@
   function clozeSents(c) {
     const out = [], seen = new Set();
     const add = (en, ru) => { const m = findWord(en, c.en); if (m && !seen.has(en)) { seen.add(en); out.push({ en, ru: ru || "", m }); } };
-    if (c.ex) add(c.ex, "");
     packItems(c).forEach(it => add(it.en[0], it.ru));
+    if (c.ex) add(c.ex, "");
     return out;
   }
-  const FILL_EN = ["window", "decide", "quiet", "borrow", "travel", "careful", "answer", "neighbour", "weather", "promise"];
-  const FILL_RU = ["окно", "решать", "тихий", "одалживать", "путешествовать", "осторожный", "ответ", "сосед", "погода", "обещать"];
-  function distract(c, field, n) {
-    const mine = String(c[field]).toLowerCase().trim(), seen = new Set([mine]), out = [];
-    shuffle(S.cards.filter(x => x.id !== c.id && x[field])).forEach(x => {
-      const k = String(x[field]).toLowerCase().trim();
-      if (out.length < n && !seen.has(k)) { seen.add(k); out.push(x[field]); }
-    });
-    shuffle((field === "en" ? FILL_EN : FILL_RU).slice()).forEach(w => { if (out.length < n && !seen.has(w)) { seen.add(w); out.push(w); } });
-    return out;
-  }
-  const otherWord = (it, c) => String(it.w || "").toLowerCase().trim() !== c.en.toLowerCase().trim();
-  function distractRu(c, n) { // переводы чужих предложений из пакета
-    const seen = new Set(), out = [];
-    shuffle(((S.pack && S.pack.items) || []).filter(it => it.ru && otherWord(it, c))).forEach(it => {
-      if (out.length < n && !seen.has(it.ru)) { seen.add(it.ru); out.push(it.ru); }
-    });
-    return out;
-  }
-  // слова предложения для плиток: без знаков препинания по краям
-  function toks(s) {
-    const t = String(s || "").replace(/’/g, "'").split(/\s+/).map(w => w.replace(/^[^A-Za-z0-9']+|[^A-Za-z0-9']+$/g, "")).filter(Boolean);
-    if (t.length && !/^I('|$)/.test(t[0]) && t[0].slice(1) === t[0].slice(1).toLowerCase()) t[0] = t[0][0].toLowerCase() + t[0].slice(1);
-    return t;
-  }
-  function tileSet(parts) {
-    const tiles = parts.map((w, i) => ({ w, i }));
-    for (let k = 0; k < 6; k++) { shuffle(tiles); if (parts.length < 2 || tiles.some((x, j) => x.i !== j)) break; }
-    return tiles;
-  }
-  const okLen = s => { const n = toks(s).length; return n >= 3 && n <= 14; };
   function makeTask(c) {
-    const s = cons(c).st, cl = clozeSents(c), pk = packItems(c);
+    const s = cons(c).st;
     if (s === 0) {
-      if (cl.length) {
-        const x = pickOne(cl);
-        if (Math.random() < 0.5) return { k: "r-gap", s: x, opts: shuffle([c.en, ...distract(c, "en", 3)]), right: c.en };
-        return { k: "r-mean", s: x, opts: shuffle([c.ru, ...distract(c, "ru", 3)]), right: c.ru };
-      }
-      if (Math.random() < 0.5) return { k: "r-word", opts: shuffle([c.ru, ...distract(c, "ru", 3)]), right: c.ru };
-      return { k: "r-back", opts: shuffle([c.en, ...distract(c, "en", 3)]), right: c.en };
+      const cl = clozeSents(c);
+      if (cl.length) { const x = pickOne(cl); return { k: "recall", s: x, want: x.m.text }; }
+      return { k: "recall", s: null, want: c.en.trim() };
     }
-    if (s === 1) { // на слух
-      if (pk.length) {
-        const it = pickOne(pk), other = distractRu(c, 3);
-        if (other.length >= 2) return { k: "l-sent", say: it.en[0], it, opts: shuffle([it.ru, ...other]), right: it.ru };
-      }
-      if (cl.length) { const x = pickOne(cl); return { k: "l-word", say: x.en, s: x, opts: shuffle([c.en, ...distract(c, "en", 3)]), right: c.en }; }
-      return { k: "l-mean", say: c.en, opts: shuffle([c.ru, ...distract(c, "ru", 3)]), right: c.ru };
-    }
-    // сборка фразы
-    const pk2 = pk.filter(it => okLen(it.en[0]));
-    if (pk2.length) { const it = pickOne(pk2); return { k: "b-sent", ru: it.ru, target: it.en[0], alts: it.en, tiles: tileSet(toks(it.en[0])) }; }
-    const cl2 = cl.filter(x => okLen(x.en));
-    if (cl2.length) { const x = pickOne(cl2); return { k: "b-sent", ru: "", target: x.en, alts: [x.en], tiles: tileSet(toks(x.en)) }; }
-    const multi = /\s/.test(c.en.trim());
-    const parts = multi ? toks(c.en) : c.en.trim().toLowerCase().split("");
-    return { k: "b-word", ru: c.ru, target: c.en.trim(), alts: [c.en.trim()], join: multi ? " " : "", tiles: tileSet(parts) };
+    const pk = packItems(c);
+    if (pk.length) { const it = pickOne(pk); return { k: "tr", ru: it.ru, refs: it.en }; }
+    return { k: "tr", ru: "", refs: c.ex ? [c.ex] : [] };
   }
 
   // ---------- сессия ----------
-  let run = null;      // { tasks, i, res: [] }
-  let ui = {};         // состояние текущего задания
-
+  let run = null, ui = {};
   function start() {
     const list = eligible().sort((a, b) => lastRev(b) - lastRev(a)).slice(0, sessionSize());
     if (!list.length) { render(); return; }
     const tasks = shuffle(list.map(c => Object.assign({ cid: c.id, st: cons(c).st }, makeTask(c)))).sort((a, b) => a.st - b.st);
-    run = { tasks, i: 0, res: [] };
-    ui = {}; render(); autoPlay();
+    run = { tasks, i: 0, res: [] }; ui = {}; render();
   }
   function stop() { run = null; ui = {}; render(); }
   const curTask = () => run && run.tasks[run.i];
   const curCard = () => { const t = curTask(); return t && getCard(t.cid); };
+  function next() { if (!run) return; run.i++; ui = {}; render(); }
 
-  // итог задания: pass — ступень вверх; fail — ошибка, слово раньше вернётся в тренажёр
+  // pass — засчитанный день (на 2-й ступень вверх); hold — без изменений; fail — ошибка, слово раньше вернётся в тренажёр
   function finish(mode) {
     const c = curCard(), t = curTask(); if (!c || !t || ui.done) return;
     ui.done = true;
     const cs = cons(c), tomorrow = dayStart() + DAY, now = Date.now();
-    if (mode === "pass") setCons(c, { st: Math.min(3, cs.st + 1), next: tomorrow, ok: cs.ok + 1, at: now });
-    else {
-      setCons(c, { next: tomorrow, bad: cs.bad + 1, at: now });
+    let up = false;
+    if (mode === "pass") {
+      const hits = cs.hits + 1; up = hits >= NEED;
+      setCons(c, up ? { st: cs.st + 1, hits: 0, next: tomorrow, ok: cs.ok + 1, at: now } : { hits, next: tomorrow, ok: cs.ok + 1, at: now });
+    } else if (mode === "fail") {
+      setCons(c, { hits: 0, next: tomorrow, bad: cs.bad + 1, at: now });
       if (c.state === "review") { c.ivl = Math.max(1, Math.round(c.ivl * 0.6)); c.due = Math.min(c.due, tomorrow); }
-    }
+    } else setCons(c, { next: tomorrow, at: now });
     const d = day(); d.cons = (d.cons || 0) + 1;
-    run.res.push({ cid: c.id, w: c.en, from: cs.st, mode });
+    run.res.push({ cid: c.id, w: c.en, from: cs.st, mode, up });
+    ui.up = up; ui.hits = up ? 0 : cons(c).hits;
     save();
   }
-  const KIND = { r: "read", l: "listen", b: "build" };
-  function logAns(ans, res) { // в журнал для Claude попадают только ошибки сборки фраз
+  function logAns(ans, ref, q) {
     const c = curCard(), t = curTask(); if (!c || !t) return;
     S.consLog = Array.isArray(S.consLog) ? S.consLog : [];
-    S.consLog.push({ id: uid(), at: Date.now(), w: c.en, ru: c.ru, kind: KIND[t.k[0]], type: t.k.slice(2), a: ans, res,
-      q: t.ru ? t.ru : "Собрать: " + c.en, ref: t.target || "" });
+    S.consLog.push({ id: uid(), at: Date.now(), w: c.en, ru: c.ru, kind: t.k, a: ans, ref, q, res: "bad" });
     if (S.consLog.length > LOG_MAX) S.consLog = S.consLog.slice(-LOG_MAX);
-  }
-  function next() {
-    if (!run) return;
-    run.i++; ui = {};
-    render(); autoPlay();
-  }
-  // озвучка для заданий на слух: запускается сразу после нажатия кнопки
-  function autoPlay() { const t = curTask(); if (t && t.say && !ui.res) setTimeout(() => sayIt(t.say, false), 150); }
-  function sayIt(text, slow) {
-    const r = S.settings.rate;
-    if (slow) S.settings.rate = Math.max(0.5, (r || 0.9) - 0.3);
-    speak(text);
-    S.settings.rate = r;
   }
 
   // ---------- отрисовка ----------
   const V = () => document.querySelector("#v-cons");
-  function gapText(s) { return s.en.slice(0, s.m.start) + "_____" + s.en.slice(s.m.end); }
-  function gapHtml(s) { return esc(s.en.slice(0, s.m.start)) + `<span class="gap">?</span>` + esc(s.en.slice(s.m.end)); }
-  function markHtml(s) { return esc(s.en.slice(0, s.m.start)) + `<b>${esc(s.m.text)}</b>` + esc(s.en.slice(s.m.end)); }
-  const sayBtn = (text, label) => `<button class="plain" data-say-text="${esc(text)}" aria-label="Озвучить">🔊${label ? " " + label : ""}</button>`;
+  const gapHtml = s => esc(s.en.slice(0, s.m.start)) + `<span class="gap">?</span>` + esc(s.en.slice(s.m.end));
+  const markHtml = s => esc(s.en.slice(0, s.m.start)) + `<b>${esc(s.m.text)}</b>` + esc(s.en.slice(s.m.end));
+  const sayBtn = text => `<button class="plain" data-say-text="${esc(text)}" aria-label="Озвучить">🔊</button>`;
 
   function render() {
     const v = V(); if (!v) return;
@@ -266,257 +190,267 @@
     if (run) { renderTask(); return; }
     renderHome();
   }
+  function ladder() { const n = [0, 0, 0, 0]; reviewCards().forEach(c => n[Math.min(3, cons(c).st)]++); return n; }
 
-  function ladder() {
-    const n = [0, 0, 0, 0];
-    reviewCards().forEach(c => n[cons(c).st]++);
-    return n;
-  }
   function renderHome() {
-    const v = V();
     const n = ladder(), el = eligible(), total = reviewCards().length, size = sessionSize();
     let html = `<div class="box"><h2>💪 Закрепление</h2>
       <div class="cons-ladder">${LV.map((t, i) => `<div><i>${LV_ICON[i]}</i><b>${n[i]}</b><span>${t}</span></div>`).join("")}</div>
-      <div class="cons-arrow">чтение → на слух → сборка фразы: каждое слово поднимается на ступень не чаще раза в день</div>
+      <div class="cons-arrow">вспомнить слово → перевести фразу → сказать в разговоре. Каждую ступень проходишь 2 раза в разные дни</div>
       <div style="height:14px"></div>`;
-    if (!S.cards.length || !total) {
-      html += `<p class="muted center" style="margin:0">Сюда попадают слова, которые в тренажёре перешли на повторение (после первых дней изучения). Поучи слова, и они появятся здесь.</p>`;
-    } else if (el.length) {
+    if (!total) html += `<p class="muted center" style="margin:0">Сюда попадают слова, которые в тренажёре перешли на повторение. Поучи слова, и они появятся здесь.</p>`;
+    else if (el.length) {
       const k = Math.min(el.length, size);
       html += `<button class="wide" id="c-start">Начать (${k} ${plural(k, "задание", "задания", "заданий")})</button>`;
       if (el.length > size) html += `<p class="muted center" style="margin:8px 0 0">Ещё ${el.length - size} ${plural(el.length - size, "слово ждёт", "слова ждут", "слов ждут")}: после этого круга можно пройти ещё один.</p>`;
-    } else {
-      const done = n[3] === total;
-      html += `<p class="center" style="margin:0">✅ На сегодня всё!</p><p class="muted center" style="margin-bottom:0">${done ? `Все слова на повторении уже на ступени «${LV[3]}».` : "Слова, которые сегодня поднялись на ступень, ждут следующую до завтра."}</p>`;
-    }
+    } else html += `<p class="center" style="margin:0">✅ На сегодня всё!</p><p class="muted center" style="margin-bottom:0">Слова, с которыми ты сегодня работал, вернутся завтра.</p>`;
     html += `</div>`;
 
-    // неделя с Claude
+    const sw = speechWords();
+    html += `<div class="box"><h2>💬 Слова для речи</h2>
+      <p class="muted" style="margin-top:0">${sw.length
+        ? `${sw.length} ${plural(sw.length, "слово ты уже умеешь", "слова ты уже умеешь", "слов ты уже умеешь")} вспоминать и переводить. Последний шаг — употребить их в живом разговоре.`
+        : "Здесь соберутся слова, которые ты уже умеешь вспоминать и переводить. Их останется употребить в живом разговоре."}</p>
+      ${sw.length ? `<div class="chips">${sw.slice(0, 12).map(c => `<span>${esc(c.en)}</span>`).join("")}${sw.length > 12 ? `<span>+${sw.length - 12}</span>` : ""}</div>
+      <button class="wide" id="c-talk">📋 Скопировать для разговора с Claude</button>
+      <p class="muted" style="margin:8px 0 0">Вставь в чат проекта English Speaking и поговорите. В конце Claude даст блок кода: загрузи его кнопкой «📥 Вставить ответ Claude» ниже.</p>` : ""}
+    </div>`;
+
     const p = S.pack, unsent = (S.consLog || []).filter(e => e.at > (S.consSent || 0)).length;
     const stale = !p || Date.now() - (p.at || 0) > 7 * DAY;
     const pw = p ? new Set((p.items || []).map(i => String(i.w).toLowerCase())).size : 0;
     html += `<div class="box"><h2>📦 Неделя с Claude</h2>
-      <p class="muted" style="margin-top:0">${p
-        ? `Задания от Claude загружены ${fmtDate(p.at)}: предложения для ${pw} ${plural(pw, "слова", "слов", "слов")}.`
-        : "Пока задания строятся из примеров к словам. Раз в неделю Claude присылает новые предложения для заданий и текст недели."}
+      <p class="muted" style="margin-top:0">${p ? `Задания от Claude загружены ${fmtDate(p.at)}: предложения для ${pw} ${plural(pw, "слова", "слов", "слов")}.`
+        : "Раз в неделю Claude присылает предложения для заданий, новые слова в банк и текст недели."}
       <br>Ошибок для разбора: <b>${unsent}</b></p>
       ${stale && total ? `<div class="hint">🗓️ Пора отправить неделю Claude: скопируй, вставь в чат с Claude, потом загрузи его ответ сюда.</div>` : ""}
       <button class="ghost wide" id="c-exp">📋 Скопировать для Claude</button><div style="height:8px"></div><button class="ghost wide" id="c-imp">📥 Вставить ответ Claude</button>
       <div class="center" style="margin-top:6px"><button class="plain" id="c-log">🗂️ Мои ошибки</button></div>
-    </div>`;
-
-    html += `<div class="box"><h2>⚙️ Настройки закрепления</h2>
+    </div>
+    <div class="box"><h2>⚙️ Настройки закрепления</h2>
       <label for="c-n">Заданий за раз</label>
       <select id="c-n">${[6, 10, 15, 20].map(x => `<option value="${x}" ${x === size ? "selected" : ""}>${x}</option>`).join("")}</select>
     </div>`;
-    v.innerHTML = html;
-  }
-
-  function header(t, c) {
-    const T = TASK[t.st];
-    const pct = Math.round(run.i / run.tasks.length * 100);
-    return `<div class="cons-top"><span>${T.icon} ${T.name} · ${LV[t.st]} → ${LV[t.st + 1]}</span><span>${run.i + 1} / ${run.tasks.length}</span></div>
-      <div class="cons-bar"><div style="width:${pct}%"></div></div>`;
+    V().innerHTML = html;
   }
 
   function renderTask() {
-    const v = V(), t = curTask(), c = curCard();
+    const t = curTask(), c = curCard();
     if (!c) { next(); return; }
-    const body = t.k[0] === "b" ? buildTask(t, c) : choiceTask(t, c);
-    v.innerHTML = `<div class="box">${header(t, c)}${body}</div>
+    const T = TASK[t.st], pct = Math.round(run.i / run.tasks.length * 100);
+    const dots = "●".repeat(cons(c).hits) + "○".repeat(Math.max(0, NEED - cons(c).hits));
+    const head = `<div class="cons-top"><span>${T.icon} ${T.name} <span class="dots">${ui.done ? "" : dots}</span></span><span>${run.i + 1} / ${run.tasks.length}</span></div>
+      <div class="cons-bar"><div style="width:${pct}%"></div></div>`;
+    V().innerHTML = `<div class="box">${head}${t.k === "recall" ? recallTask(t, c) : trTask(t, c)}</div>
       <div class="center" style="margin-top:4px"><button class="plain" id="c-stop">Закончить сейчас</button></div>`;
-    const nx = v.querySelector("#c-next");
+    const inp = V().querySelector("#c-in");
+    if (inp && !ui.res) setTimeout(() => inp.focus(), 30);
+    const nx = V().querySelector("#c-next");
     if (nx) setTimeout(() => nx.focus(), 30);
   }
-
-  // ----- выбор ответа: чтение и на слух -----
-  function choiceTask(t, c) {
-    let q = "";
-    if (t.k === "r-gap") q = `<div class="cons-q">Какое слово пропущено?</div><div class="cons-s">${gapHtml(t.s)}</div>`;
-    else if (t.k === "r-mean") q = `<div class="cons-q">Что значит выделенное слово?</div><div class="cons-s">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>`;
-    else if (t.k === "r-word") q = `<div class="cons-q">Выбери перевод</div><div class="cons-w">${esc(c.en)}</div><div class="center">${sayBtn(c.en)}</div>`;
-    else if (t.k === "r-back") q = `<div class="cons-q">Как это по-английски?</div><div class="cons-w">${esc(c.ru)}</div>`;
-    else {
-      const ask = { "l-sent": "Послушай и выбери перевод", "l-word": "Послушай предложение. Какое слово из твоего списка в нём прозвучало?", "l-mean": "Послушай слово и выбери перевод" }[t.k];
-      q = `<div class="cons-q">${ask}</div>
-        <button class="play" id="c-play" aria-label="Послушать ещё раз">🔊</button>
-        <div class="center"><button class="plain" id="c-slow">🐢 Медленнее</button></div>`;
-    }
-    const opts = `<div class="opts">${t.opts.map((o, i) => {
-      let cls = "opt";
-      if (ui.res) { if (o === t.right) cls += " right"; else if (i === ui.pick) cls += " wrong"; }
-      return `<button class="${cls}" data-opt="${i}" ${ui.res ? "disabled" : ""}>${i + 1}. ${esc(o)}</button>`;
-    }).join("")}</div>`;
-    let fb = "";
-    if (ui.res) {
-      const ok = ui.res === "ok";
-      let sent = "";
-      if (t.s) sent = `<div class="r">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>${t.s.ru ? `<div class="muted">${esc(t.s.ru)}</div>` : ""}`;
-      else if (t.it) sent = `<div class="r">${esc(t.it.en[0])} ${sayBtn(t.it.en[0])}</div><div class="muted">${esc(t.it.ru)}</div>`;
-      const nextLv = LV[t.st + 2];
-      fb = `<div class="fb ${ok ? "ok" : "bad"}">${ok ? "✅ Верно!" : "❌ Не то."} <b>${esc(c.en)}</b> — ${esc(c.ru)}${sent}
-        <div class="muted" style="margin-top:6px">${ok ? `Ступень «${LV[t.st + 1]}» пройдена.${nextLv ? ` Следующая — «${nextLv}», завтра или позже.` : ""}` : "Слово вернётся в тренажёр завтра."}</div></div>
-        <div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
-    }
-    return q + opts + fb;
+  function stepNote(t) {
+    if (ui.res === "bad" || ui.res === "fail") return "Слово вернётся в тренажёр завтра, а это задание повторим.";
+    if (ui.res === "hold") return "Засчитаем, когда получится легко. Повторим завтра.";
+    if (ui.up) return t.st === 0 ? `Ступень пройдена: слово переходит к переводу фраз 🎉` : `Ступень пройдена: слово готово для живой речи 💬`;
+    return `Засчитано ${ui.hits} из ${NEED}. Ещё раз завтра или позже, и ступень пройдена.`;
   }
-  function chooseOpt(i) {
-    const t = curTask(); if (!t || ui.res || t.k[0] === "b") return;
-    ui.pick = i; ui.res = t.opts[i] === t.right ? "ok" : "bad";
-    finish(ui.res === "ok" ? "pass" : "fail");
+  const nextBtn = `<div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
+
+  // ----- ступень 1: вспомни слово -----
+  function recallTask(t, c) {
+    const w = t.want, hint = w.split(/\s+/).map(p => p[0] + "_".repeat(Math.max(0, p.length - 1))).join("   ");
+    let q;
+    if (t.s) q = `<div class="cons-q">Впиши пропущенное слово</div>${t.s.ru ? `<div class="cons-ru">${esc(t.s.ru)}</div>` : `<div class="cons-ru">${esc(c.ru)}</div>`}<div class="cons-s">${ui.res ? markHtml(t.s) : gapHtml(t.s)}</div>`;
+    else q = `<div class="cons-q">Как это по-английски?</div><div class="cons-s">${esc(c.ru)}</div>`;
+    q += `<div class="cons-hint">💡 ${t.s && t.s.ru ? esc(c.ru) + " · " : ""}<b style="letter-spacing:2px;white-space:pre">${esc(hint)}</b></div>`;
+    if (!ui.res) return q + `<div style="height:14px"></div>
+      <input id="c-in" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="слово" value="${esc(ui.draft || "")}">
+      <div class="btns"><button class="ghost" id="c-giveup">Не помню</button><button id="c-check">Проверить</button></div>`;
+    const ref = t.s ? `<div class="r">${markHtml(t.s)} ${sayBtn(t.s.en)}</div>` : `<div class="r"><b>${esc(w)}</b> ${sayBtn(w)}</div>`;
+    const msg = { ok: "✅ Верно!", typo: `✅ Засчитано, но есть опечатка. Правильно: <b>${esc(w)}</b>`, bad: `❌ Правильно: <b>${esc(w)}</b>${ui.ans ? `<div class="muted">Твой ответ: «${esc(ui.ans)}»</div>` : ""}` }[ui.res];
+    return q + `<div class="fb ${ui.res === "bad" ? "bad" : "ok"}">${msg}${ref}<div class="muted" style="margin-top:6px">${stepNote(t)}</div></div>` + nextBtn;
+  }
+  function checkRecall(giveUp) {
+    const t = curTask(), c = curCard(); if (!t || !c || ui.res || t.k !== "recall") return;
+    const inp = document.querySelector("#c-in"), ans = giveUp ? "" : (inp ? inp.value : "").trim();
+    if (!giveUp && !ans) { toast("Впиши слово или нажми «Не помню»"); return; }
+    const a = norm(ans), want = norm(t.want);
+    ui.ans = ans;
+    if (a && a === want) ui.res = "ok";
+    else if (a && want.length >= 7 && lev(a, want) <= 1) ui.res = "typo";
+    else ui.res = "bad";
+    if (ui.res === "bad") { if (ans) logAns(ans, t.want, t.s ? t.s.en : c.ru); finish("fail"); }
+    else finish("pass");
     render();
   }
 
-  // ----- сборка фразы из плиток -----
-  function buildTask(t, c) {
-    ui.pick = ui.pick || [];
-    const word = t.k === "b-word";
-    const q = word
-      ? `<div class="cons-q">Собери ${t.join ? "выражение" : "слово"}</div><div class="cons-s">${esc(t.ru)}</div>`
-      : t.ru ? `<div class="cons-q">Собери перевод из слов</div><div class="cons-s">${esc(t.ru)}</div><div class="cons-hint">💡 со словом <b>${esc(c.en)}</b> — ${esc(c.ru)}</div>`
-        : `<div class="cons-q">Собери предложение со словом <b>${esc(c.en)}</b></div><div class="cons-hint">💡 ${esc(c.ru)}</div>`;
-    const used = new Set(ui.pick);
-    const state = ui.res === "ok" ? " ok" : ui.res === "bad" ? " bad" : "";
-    const slot = `<div class="slot${state}">${ui.pick.map((ti, j) => `<button class="tile" data-slot="${j}" ${ui.res ? "disabled" : ""}>${esc(t.tiles[ti].w)}</button>`).join("")}</div>`;
-    if (ui.res) {
-      const ok = ui.res === "ok";
-      const nextLv = LV[t.st + 2];
-      return q + slot + `<div class="fb ${ok ? "ok" : "bad"}">${ok ? "✅ Верно!" : "❌ Правильно так:"}
-          <div class="r">${esc(t.target)} ${sayBtn(t.target)}</div>${!ok && t.alts.length > 1 ? `<div class="muted">Тоже верно: ${t.alts.slice(1).map(esc).join(" · ")}</div>` : ""}
-          <div class="muted" style="margin-top:6px">${ok ? `Ступень «${LV[t.st + 1]}» пройдена.${nextLv ? ` Следующая — «${nextLv}».` : " Это последняя ступень 🎉"}` : "Слово вернётся в тренажёр завтра."}</div></div>
-        <div style="height:12px"></div><button class="wide" id="c-next">Дальше</button>`;
-    }
-    const pool = `<div class="tiles">${t.tiles.map((x, i) => `<button class="tile${used.has(i) ? " used" : ""}" data-tile="${i}">${esc(x.w)}</button>`).join("")}</div>`;
-    const full = ui.pick.length === t.tiles.length;
-    return q + slot + pool + (ui.again ? `<div class="fb mid">🤔 Пока не так. Нажми на слово сверху, чтобы вернуть его, и попробуй ещё раз.</div>` : "")
-      + `<div class="btns"><button class="ghost" id="c-reset" ${ui.pick.length ? "" : "disabled"}>↺ Сбросить</button><button id="c-bcheck" ${full ? "" : "disabled"}>Проверить</button></div>`;
+  // ----- ступень 2: переведи фразу -----
+  function trTask(t, c) {
+    const q = t.ru
+      ? `<div class="cons-q">Переведи на английский вслух, целиком</div><div class="cons-s">${esc(t.ru)}</div>
+         <div class="cons-hint">💡 ${ui.hint || ui.shown ? `со словом <b>${esc(c.en)}</b>` : `<button class="plain" id="c-hint" style="padding:4px 0">Подсказка</button>`}</div>`
+      : `<div class="cons-q">Вспомни слово и скажи вслух фразу с ним</div><div class="cons-s">${esc(c.ru)}</div>
+         <div class="cons-hint">Придумай свою фразу: про себя, свою жизнь или планы.</div>`;
+    if (!ui.shown) return q + `<div style="height:14px"></div><button class="wide" id="c-reveal">Показать образец</button>`;
+    const refs = t.refs.length ? t.refs : [];
+    const model = `<div class="fb mid"><b>${esc(c.en)}</b> — ${esc(c.ru)}${refs.length ? `<div class="r">${esc(refs[0])} ${sayBtn(refs[0])}</div>` : ""}
+      ${refs.length > 1 ? `<div class="muted">Тоже верно: ${refs.slice(1).map(esc).join(" · ")}</div>` : ""}</div>`;
+    if (!ui.res) return q + model + `<div class="cons-q" style="margin-top:14px">Как получилось?</div>
+      <div class="btns"><button class="g-bad" data-self="fail">Не смог</button><button class="g-mid" data-self="hold">С трудом</button><button class="g-ok" data-self="pass">Легко</button></div>`;
+    return q + model + `<div class="fb ${ui.res === "fail" ? "bad" : "ok"}">${stepNote(t)}</div>` + nextBtn;
   }
-  function builtText(t) { return ui.pick.map(i => t.tiles[i].w).join(t.join !== undefined ? t.join : " "); }
-  function checkBuild() {
-    const t = curTask(); if (!t || ui.res || t.k[0] !== "b" || ui.pick.length !== t.tiles.length) return;
-    const ans = builtText(t);
-    const good = t.k === "b-word" ? ans.toLowerCase() === t.target.toLowerCase() : t.alts.some(a => norm(a) === norm(ans));
-    if (good) { ui.res = "ok"; finish("pass"); }
-    else if (!ui.again) { ui.again = true; }   // одна попытка исправиться
-    else { ui.res = "bad"; logAns(ans, "bad"); finish("fail"); }
-    render();
+  function selfGrade(mode) {
+    const t = curTask(); if (!t || ui.res || t.k !== "tr" || !ui.shown) return;
+    ui.res = mode; finish(mode); render();
   }
 
-  // ----- итог сессии -----
+  // ----- итог -----
   function renderDone() {
     const r = run.res;
     const ok = r.filter(x => x.mode === "pass").length, bad = r.filter(x => x.mode === "fail").length, hold = r.filter(x => x.mode === "hold").length;
-    const ups = r.filter(x => x.mode === "pass");
-    const more = eligible().length;
+    const ups = r.filter(x => x.up), more = eligible().length;
     V().innerHTML = `<div class="box center"><div class="big">🎉</div><h2>Закрепление пройдено!</h2>
-        <div class="stats" style="margin-top:12px"><div class="stat"><b>${ok}</b><span>верно</span></div><div class="stat"><b>${bad}</b><span>${plural(bad, "ошибка", "ошибки", "ошибок")}</span></div><div class="stat"><b>${hold}</b><span>не уверен</span></div></div>
+        <div class="stats" style="margin-top:12px"><div class="stat"><b>${ok}</b><span>верно</span></div><div class="stat"><b>${hold}</b><span>с трудом</span></div><div class="stat"><b>${bad}</b><span>${plural(bad, "ошибка", "ошибки", "ошибок")}</span></div></div>
         ${bad ? `<p class="muted" style="margin-bottom:0">Слова с ошибками вернутся в тренажёр завтра.</p>` : ""}</div>
       ${ups.length ? `<div class="box"><h2>Поднялись на ступень</h2>${ups.map(x => `<div class="up">${LV_ICON[x.from + 1]} <b>${esc(x.w)}</b> <span class="muted">→ ${LV[x.from + 1]}</span></div>`).join("")}</div>` : ""}
       ${more ? `<button class="wide" id="c-again">Ещё круг (${Math.min(more, sessionSize())})</button><div style="height:8px"></div>` : ""}
       <button class="wide ghost" id="c-home">Готово</button>`;
   }
 
+  // ---------- разговор с Claude ----------
+  function talkText() {
+    const list = speechWords().sort((a, b) => (cons(a).at || 0) - (cons(b).at || 0)).slice(0, 10);
+    return `Hi Claude! Давай поговорим по-английски (мой уровень A2+, иду к B1). Цель разговора — чтобы я сам употребил в речи вот эти слова:
+
+${list.map(c => `- ${c.en} (${c.ru})`).join("\n")}
+
+Правила:
+1. Выбери тему, в которой эти слова естественно понадобятся (жизнь, планы, футбол, переезд, работа). Говори просто, отвечай коротко, задавай вопросы так, чтобы мне пришлось использовать эти слова. Сами слова мне не подсказывай.
+2. Во время разговора ошибки не исправляй.
+3. Когда я напишу «разбор»: мои ошибки → как правильно и коротко почему (по-русски). Потом отметь, какие слова из списка я употребил правильно и по смыслу.
+4. В самом конце разбора дай блок кода JSON строго в таком виде (только слова, которые я употребил правильно, точно как в списке):
+{"used":["слово1","слово2"]}`;
+  }
+  function openTalk() {
+    const txt = talkText();
+    $("#sheet").innerHTML = `<h2>💬 Разговор с Claude</h2>
+      <p class="muted" style="margin-top:0">Скопируй и вставь в новый чат проекта English Speaking (голосом или текстом). После «разбора» загрузи ответ Claude кнопкой «📥 Вставить ответ Claude».</p>
+      <textarea id="x-t" style="min-height:220px">${esc(txt)}</textarea>
+      <div class="row" style="margin-top:12px"><button class="ghost" id="x-c">Закрыть</button><button id="x-copy">📋 Копировать</button></div>`;
+    $("#ov").classList.add("on");
+    $("#x-c").onclick = closeSheet;
+    $("#x-copy").onclick = () => copyText(txt);
+  }
+  async function copyText(txt) {
+    try { await navigator.clipboard.writeText(txt); toast("Скопировано. Вставь в чат с Claude"); }
+    catch (_) { const t = $("#x-t"); t.select(); document.execCommand("copy"); toast("Скопировано"); }
+  }
+
   // ---------- неделя с Claude: экспорт ----------
   function exportText() {
-    const sent = S.consSent || 0;
-    const log = (S.consLog || []).filter(e => e.at > sent);
-    const list = reviewCards().filter(c => cons(c).st < 3)
+    const log = (S.consLog || []).filter(e => e.at > (S.consSent || 0));
+    const list = reviewCards().filter(c => cons(c).st < 2)
       .sort((a, b) => (packItems(a).length - packItems(b).length) || (lastRev(b) - lastRev(a))).slice(0, 60);
-    const kindName = e => ({ write: "письмо", speak: "речь", listen: "на слух", build: "сборка фразы", read: "чтение" }[e.kind] || e.kind) + ", " + ({ tr: "перевод", gap: "пропуск", free: "своё предложение", sent: "предложение", word: "слово" }[e.type] || e.type);
-    const resName = { self: "я счёл верным", bad: "я ошибся", free: "я думаю, верно", unsure: "не уверен" };
-    let txt = `Привет, Claude! Это еженедельный пакет «Закрепление» из моего тренажёра английского (сайт voodyavg.github.io/english, мой уровень A2, иду к B1).
+    let txt = `Привет, Claude! Это еженедельный пакет «Закрепление» из моего тренажёра английского (сайт voodyavg.github.io/english, мой уровень A2+, иду к B1).
 
-Сделай, пожалуйста, две вещи.
+Сделай, пожалуйста, три вещи.
 
-1) Разбери мои ошибки из раздела «МОИ ОТВЕТЫ» (это задания, где я собирал фразу из слов и ошибся): мой вариант → правильный и коротко по-русски, почему именно так. В конце 2–3 главных совета, над чем мне поработать.
+1) Разбери мои ошибки из раздела «МОИ ОШИБКИ» (я по русскому смыслу вспоминал английское слово и вписывал его в предложение): что я написал → как правильно, и коротко по-русски, как не путать. В конце 2–3 главных совета.
 
-2) Составь новый пакет заданий: один блок кода JSON строго в таком формате (без комментариев внутри):
-{"v":1,"made":"ГГГГ-ММ-ДД",
+2) Составь новый пакет: один блок кода JSON строго в таком формате (без комментариев внутри):
+{"v":2,"made":"ГГГГ-ММ-ДД",
  "items":[{"w":"слово точно как в моём списке","ru":"предложение на русском","en":["основной перевод","другой верный вариант"]}],
  "again":["слова из моего списка, в которых я ошибался"],
+ "new":[["слово","перевод","пример на английском"]],
  "text":{"title":"Заголовок","level":"A2-B1","topic":"тема","text":"Текст...","glossary":[["слово","перевод","форма, как в тексте"]],"questions":[["Вопрос?",["вариант 1","вариант 2","вариант 3","вариант 4"],0,"e"]]}}
 
 Правила для items: по 2 предложения на каждое слово из списка «СЛОВА»; простые жизненные фразы на 6–14 слов, уровень A2–B1; поле "w" пиши точно как в списке; английское предложение должно содержать это слово (можно в другой форме); в "en" 2–4 верных варианта перевода, первый самый естественный.
-Правила для text: связный интересный текст недели (350–500 слов), где встречается как можно больше слов из списка; темы мне интересны футбол, шахматы, страны мира, жизненные ситуации; устойчивые выражения можно взять в {фигурные скобки}; 10 вопросов с 4 вариантами, номер правильного с нуля, уровни "e" (лёгкий), "m" (средний), "h" (сложный).
+Правила для new: 25 полезных новых слов и выражений уровня B1–B2, которых нет в моём списке (темы: жизнь и быт, переезд, работа и деньги, общение, футбол, спорт); перевод короткий; пример — простая фраза.
+Правила для text: связный интересный текст недели (350–500 слов), где встречается как можно больше слов из списка; темы: футбол, шахматы, страны мира, жизненные ситуации; устойчивые выражения можно взять в {фигурные скобки}; 10 вопросов с 4 вариантами одинаковой длины, номер правильного с нуля, уровни "e", "m", "h".
 
 СЛОВА (слово | перевод | пример | ступень):
 `;
-    txt += list.length ? list.map(c => [c.en, c.ru, c.ex || "—", LV[cons(c).st]].join(" | ")).join("\n") : "(новых слов для заданий пока нет — сделай items пустым и просто текст недели)";
-    txt += `\n\nМОИ ОТВЕТЫ (с прошлой отправки):\n`;
-    txt += log.length ? log.map((e, i) => `${i + 1}. [${kindName(e)}] слово: ${e.w} (${e.ru || ""})\n   задание: ${e.q}\n   мой ответ: «${e.a || "—"}»${e.ref ? `\n   ${e.kind === "build" ? "правильно" : "образец"}: ${e.ref}` : ""}${e.kind === "build" ? "" : `\n   моя оценка: ${resName[e.res] || e.res}`}`).join("\n") : "(ошибок за неделю нет)";
+    txt += list.length ? list.map(c => [c.en, c.ru, c.ex || "—", LV[cons(c).st]].join(" | ")).join("\n") : "(слов для заданий пока нет — сделай items пустым)";
+    txt += `\n\nМОИ ОШИБКИ (с прошлой отправки):\n`;
+    txt += log.length ? log.map((e, i) => `${i + 1}. слово: ${e.w} (${e.ru || ""})\n   задание: ${e.q || ""}\n   я написал: «${e.a || "—"}»\n   правильно: ${e.ref || e.w}`).join("\n") : "(ошибок за неделю нет)";
     return { txt, words: list.length, answers: log.length };
   }
   function openExport() {
     const { txt, words: nw, answers } = exportText();
     S.consPending = Date.now(); save();
     $("#sheet").innerHTML = `<h2>Отправь это Claude</h2>
-      <p class="muted" style="margin-top:0">Внутри: ${nw} ${plural(nw, "слово", "слова", "слов")} для новых заданий и ${answers} ${plural(answers, "ошибку", "ошибки", "ошибок")} для разбора. Скопируй, вставь в чат с Claude, а его ответ целиком загрузи кнопкой «📥 Вставить ответ».</p>
+      <p class="muted" style="margin-top:0">Внутри: ${nw} ${plural(nw, "слово", "слова", "слов")} для новых заданий и ${answers} ${plural(answers, "ошибка", "ошибки", "ошибок")} для разбора. Скопируй, вставь в чат с Claude, а его ответ целиком загрузи кнопкой «📥 Вставить ответ».</p>
       <textarea id="x-t" style="min-height:220px">${esc(txt)}</textarea>
       <div class="row" style="margin-top:12px"><button class="ghost" id="x-c">Закрыть</button><button id="x-copy">📋 Копировать</button></div>`;
     $("#ov").classList.add("on");
     $("#x-c").onclick = closeSheet;
-    $("#x-copy").onclick = async () => {
-      try { await navigator.clipboard.writeText(txt); toast("Скопировано. Вставь в чат с Claude"); }
-      catch (_) { const t = $("#x-t"); t.select(); document.execCommand("copy"); toast("Скопировано"); }
-    };
+    $("#x-copy").onclick = () => copyText(txt);
   }
 
-  // ---------- неделя с Claude: импорт ----------
+  // ---------- импорт ответа Claude (пакет недели или итог разговора) ----------
   function parsePack(text) {
-    const cands = [];
-    const re = /```[a-zA-Z]*\s*([\s\S]*?)```/g; let m;
+    const cands = [], re = /```[a-zA-Z]*\s*([\s\S]*?)```/g; let m;
     while ((m = re.exec(text))) cands.push(m[1]);
     cands.push(text);
     for (const s of cands) {
       const a = s.indexOf("{"), b = s.lastIndexOf("}");
       if (a < 0 || b <= a) continue;
-      try { const p = JSON.parse(s.slice(a, b + 1)); if (p && (Array.isArray(p.items) || p.text)) return p; } catch (e) {}
+      try { const p = JSON.parse(s.slice(a, b + 1)); if (p && (Array.isArray(p.items) || p.text || Array.isArray(p.used) || Array.isArray(p.new))) return p; } catch (e) {}
     }
-    throw new Error("Не нашёл в тексте пакет заданий. Скопируй ответ Claude целиком, вместе с блоком кода.");
+    throw new Error("Не нашёл в тексте блок от Claude. Скопируй ответ Claude целиком, вместе с блоком кода.");
   }
   function importPack(text) {
-    const p = parsePack(text);
+    const p = parsePack(text), now = Date.now();
     const byWord = new Map(S.cards.map(c => [c.en.toLowerCase().trim(), c]));
+    const r = { items: 0, words: 0, unknown: [], again: 0, textTitle: "", used: [], fresh: 0 };
+    // слова, употреблённые в разговоре → «в речи»
+    (Array.isArray(p.used) ? p.used : []).forEach(w => {
+      const c = byWord.get(String(w).toLowerCase().trim());
+      if (c && cons(c).st === 2) { setCons(c, { st: 3, hits: 0, at: now }); r.used.push(c.en); }
+    });
+    // предложения для заданий
     const items = [], unknown = new Set();
     (Array.isArray(p.items) ? p.items : []).forEach(it => {
       if (!it || !it.w || !it.ru) return;
       const en = (Array.isArray(it.en) ? it.en : [it.en]).map(x => String(x || "").trim()).filter(Boolean);
-      if (!en.length) return;
       const w = String(it.w).trim();
+      if (!en.length) return;
       if (!byWord.has(w.toLowerCase())) { unknown.add(w); return; }
       items.push({ w, ru: String(it.ru).trim(), en });
     });
-    const now = Date.now();
-    const newWords = new Set(items.map(i => i.w.toLowerCase()));
-    const old = (S.pack && Array.isArray(S.pack.items) ? S.pack.items : []).filter(i => !newWords.has(String(i.w).toLowerCase()));
-    if (items.length || !S.pack) S.pack = { at: now, made: p.made || today(), items: old.concat(items).slice(-PACK_MAX) };
-    else S.pack.at = now;
-    // слова с ошибками: на ступень ниже
-    let again = 0;
+    if (items.length) {
+      const nw = new Set(items.map(i => i.w.toLowerCase()));
+      const old = (S.pack && Array.isArray(S.pack.items) ? S.pack.items : []).filter(i => !nw.has(String(i.w).toLowerCase()));
+      S.pack = { at: now, made: p.made || today(), items: old.concat(items).slice(-PACK_MAX) };
+      r.items = items.length; r.words = nw.size;
+    } else if (p.items || p.text) { S.pack = S.pack || { items: [] }; S.pack.at = now; }
+    r.unknown = [...unknown];
+    // слова с ошибками: заново на текущей ступени
     (Array.isArray(p.again) ? p.again : []).forEach(w => {
       const c = byWord.get(String(w).toLowerCase().trim()); if (!c) return;
-      const cs = cons(c); setCons(c, { st: Math.max(0, cs.st - 1), next: 0 }); again++;
+      setCons(c, { hits: 0, next: 0 }); r.again++;
     });
+    // новые слова → в банк
+    if (Array.isArray(p.new)) r.fresh = window.Bank ? Bank.add(p.new) : 0;
     // текст недели → в читалку
-    let textTitle = "";
     const tx = p.text;
     if (tx && tx.title && tx.text && String(tx.text).length > 200) {
-      let r = {}; try { r = JSON.parse(localStorage.getItem(RKEY)) || {}; } catch (e) {}
-      r.custom = Array.isArray(r.custom) ? r.custom : []; r.done = r.done || {};
+      let rd = {}; try { rd = JSON.parse(localStorage.getItem(RKEY)) || {}; } catch (e) {}
+      rd.custom = Array.isArray(rd.custom) ? rd.custom : []; rd.done = rd.done || {};
       const qs = (Array.isArray(tx.questions) ? tx.questions : []).filter(q => Array.isArray(q) && q[0] && Array.isArray(q[1]) && q[1].length >= 2 && Number.isInteger(q[2]) && q[2] >= 0 && q[2] < q[1].length)
         .map(q => [String(q[0]), q[1].map(String), q[2], ["e", "m", "h"].includes(q[3]) ? q[3] : "m"]);
       const gl = (Array.isArray(tx.glossary) ? tx.glossary : []).filter(g => Array.isArray(g) && g[0] && g[1]).map(g => g.map(String));
-      textTitle = String(tx.title);
-      r.custom.push({ id: "week-" + now.toString(36), title: "📦 " + textTitle, level: String(tx.level || "A2-B1"), topic: String(tx.topic || "Текст недели"), text: String(tx.text), glossary: gl, questions: qs });
-      try { localStorage.setItem(RKEY, JSON.stringify(r)); } catch (e) { textTitle = ""; }
+      r.textTitle = String(tx.title);
+      rd.custom.push({ id: "week-" + now.toString(36), title: "📦 " + r.textTitle, level: String(tx.level || "A2-B1"), topic: String(tx.topic || "Текст недели"), text: String(tx.text), glossary: gl, questions: qs });
+      try { localStorage.setItem(RKEY, JSON.stringify(rd)); } catch (e) { r.textTitle = ""; }
     }
-    S.consSent = Math.max(S.consSent || 0, S.consPending || now);
+    if (p.items || p.text) S.consSent = Math.max(S.consSent || 0, S.consPending || now);
     save();
-    return { items: items.length, words: newWords.size, unknown: [...unknown], again, textTitle };
+    return r;
   }
   function openImport() {
     $("#sheet").innerHTML = `<h2>Ответ от Claude</h2>
-      <p class="muted" style="margin-top:0">Вставь сюда ответ Claude целиком: я сам найду в нём пакет заданий.</p>
+      <p class="muted" style="margin-top:0">Вставь сюда ответ Claude целиком: пакет недели или разбор разговора. Нужный блок я найду сам.</p>
       <textarea id="i-t" style="min-height:200px" placeholder="Вставь сюда..."></textarea>
       <div id="i-msg"></div>
       <div class="row" style="margin-top:12px"><button class="ghost" id="i-c">Закрыть</button><button id="i-go">📥 Загрузить</button></div>`;
@@ -525,70 +459,65 @@
     $("#i-go").onclick = () => {
       const msg = $("#i-msg");
       try {
-        const r = importPack($("#i-t").value);
-        let h = `<div class="fb ok">✅ Загружено: ${r.items} ${plural(r.items, "предложение", "предложения", "предложений")} для ${r.words} ${plural(r.words, "слова", "слов", "слов")}.`;
-        if (r.textTitle) h += `<br>📖 Текст недели «${esc(r.textTitle)}» добавлен в читалку.`;
-        if (r.again) h += `<br>🔁 ${r.again} ${plural(r.again, "слово с ошибками опустилось", "слова с ошибками опустились", "слов с ошибками опустились")} на ступень ниже, чтобы повторить.`;
-        if (r.unknown.length) h += `<br><span class="muted">Нет в твоём списке, пропущено: ${r.unknown.map(esc).join(", ")}</span>`;
-        h += `</div>`;
-        msg.innerHTML = h;
-        $("#i-go").style.display = "none"; $("#i-c").textContent = "Готово";
-        $("#i-t").style.display = "none";
+        const r = importPack($("#i-t").value), lines = [];
+        if (r.used.length) lines.push(`💬 В речи: ${r.used.map(esc).join(", ")} 🎉`);
+        if (r.items) lines.push(`${r.items} ${plural(r.items, "предложение", "предложения", "предложений")} для ${r.words} ${plural(r.words, "слова", "слов", "слов")}`);
+        if (r.fresh) lines.push(`🆕 ${r.fresh} ${plural(r.fresh, "новое слово", "новых слова", "новых слов")} в банке: смотри «Новые слова» в тренажёре`);
+        if (r.textTitle) lines.push(`📖 Текст недели «${esc(r.textTitle)}» добавлен в читалку`);
+        if (r.again) lines.push(`🔁 ${r.again} ${plural(r.again, "слово с ошибками повторим", "слова с ошибками повторим", "слов с ошибками повторим")} заново`);
+        if (r.unknown.length) lines.push(`<span class="muted">Нет в твоём списке, пропущено: ${r.unknown.map(esc).join(", ")}</span>`);
+        msg.innerHTML = `<div class="fb ok">✅ Загружено.${lines.length ? "<br>" + lines.join("<br>") : " Новых данных не нашлось."}</div>`;
+        $("#i-go").style.display = "none"; $("#i-c").textContent = "Готово"; $("#i-t").style.display = "none";
         render();
-      } catch (e) { msg.innerHTML = `<div class="fb bad">${esc(e.message || "Ошибка в тексте пакета")}</div>`; }
+      } catch (e) { msg.innerHTML = `<div class="fb bad">${esc(e.message || "Ошибка в тексте")}</div>`; }
     };
   }
 
-  // ---------- журнал ответов ----------
+  // ---------- журнал ошибок ----------
   function openLog() {
     const log = (S.consLog || []).slice().reverse().slice(0, 60), sent = S.consSent || 0;
-    const badge = { self: "👍 засчитал сам", bad: "❌ ошибка", free: "✍️ своё", unsure: "🤔 не уверен" };
     $("#sheet").innerHTML = `<h2>Мои ошибки</h2>
-      ${log.length ? log.map(e => `<div class="logi"><div class="muted">${fmtDate(e.at)} · ${{ write: "✍️", speak: "🗣️", build: "🧩", listen: "🎧" }[e.kind] || "📖"} <b style="color:var(--text)">${esc(e.w)}</b> · <span class="badge">${badge[e.res] || e.res}</span> ${e.at <= sent ? '<span class="badge">проверено Claude</span>' : ""}</div>
-        <div class="muted">${esc(e.q)}</div><div class="a">«${esc(e.a || "—")}»</div>${e.ref && e.type !== "free" ? `<div class="muted">образец: ${esc(e.ref)}</div>` : ""}</div>`).join("")
-        : `<p class="muted">Пока пусто. Здесь будут фразы, которые не получилось собрать: Claude разберёт их в конце недели.</p>`}
+      ${log.length ? log.map(e => `<div class="logi"><div class="muted">${fmtDate(e.at)} · <b style="color:var(--text)">${esc(e.w)}</b> ${e.at <= sent ? '<span class="badge">разобрано с Claude</span>' : ""}</div>
+        ${e.q ? `<div class="muted">${esc(e.q)}</div>` : ""}<div class="a">«${esc(e.a || "—")}» → <b>${esc(e.ref || e.w)}</b></div></div>`).join("")
+        : `<p class="muted">Пока пусто. Здесь будут слова, которые не получилось вспомнить: Claude разберёт их в конце недели.</p>`}
       <div style="height:12px"></div><button class="wide ghost" id="lg-c">Закрыть</button>`;
     $("#ov").classList.add("on");
     $("#lg-c").onclick = closeSheet;
   }
 
   // ---------- события ----------
-  document.querySelector("#v-cons").addEventListener("click", e => {
+  V().addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.sayText) { speak(b.dataset.sayText); return; }
-    if (b.dataset.opt !== undefined) { chooseOpt(+b.dataset.opt); return; }
-    if (b.dataset.tile !== undefined) { const i = +b.dataset.tile; if (!ui.res && !(ui.pick || []).includes(i)) { ui.pick = (ui.pick || []).concat(i); render(); } return; }
-    if (b.dataset.slot !== undefined) { if (!ui.res) { ui.pick.splice(+b.dataset.slot, 1); render(); } return; }
+    if (b.dataset.self) { selfGrade(b.dataset.self); return; }
     const id = b.id;
     if (id === "c-start" || id === "c-again") start();
     else if (id === "c-home") { run = null; render(); }
     else if (id === "c-stop") stop();
     else if (id === "c-next") next();
+    else if (id === "c-check") checkRecall(false);
+    else if (id === "c-giveup") checkRecall(true);
+    else if (id === "c-hint") { ui.hint = true; render(); }
+    else if (id === "c-reveal") { ui.shown = true; render(); const t = curTask(); if (t && t.refs[0]) speak(t.refs[0]); }
+    else if (id === "c-talk") openTalk();
     else if (id === "c-exp") openExport();
     else if (id === "c-imp") openImport();
     else if (id === "c-log") openLog();
-    else if (id === "c-play" || id === "c-slow") { const t = curTask(); if (t && t.say) sayIt(t.say, id === "c-slow"); }
-    else if (id === "c-reset") { ui.pick = []; render(); }
-    else if (id === "c-bcheck") checkBuild();
   });
-  document.querySelector("#v-cons").addEventListener("change", e => {
-    if (e.target.id === "c-n") { S.settings.consN = +e.target.value; saveSet(); render(); }
-  });
+  V().addEventListener("change", e => { if (e.target.id === "c-n") { S.settings.consN = +e.target.value; saveSet(); render(); } });
+  V().addEventListener("input", e => { if (e.target.id === "c-in") ui.draft = e.target.value; });
   document.addEventListener("keydown", e => {
     const v = V(); if (!v || !v.classList.contains("on") || !run || $("#ov").classList.contains("on")) return;
-    if (e.key === "Enter") { const nx = v.querySelector("#c-next"); if (nx) { e.preventDefault(); next(); } return; }
-    const t = curTask();
-    if ("1234".includes(e.key) && t && t.k[0] !== "b" && !ui.res) { const i = +e.key - 1; if (i < t.opts.length) chooseOpt(i); }
+    if (e.key === "Enter") {
+      if (e.target && e.target.id === "c-in") { e.preventDefault(); checkRecall(false); return; }
+      const nx = v.querySelector("#c-next"); if (nx) { e.preventDefault(); next(); return; }
+      const rv = v.querySelector("#c-reveal"); if (rv) { e.preventDefault(); rv.click(); }
+    }
   });
 
   migrate();
   window.Cons = {
-    render,
-    busy: () => !!run,
-    available: () => eligible().length,
-    stage: c => cons(c).st,
-    LV, LV_ICON,
-    // для автотестов
-    _t: { norm, findWord, core, toks, parsePack, importPack, exportText, makeTask, migrate }
+    render, busy: () => !!run, available: () => eligible().length, stage: c => cons(c).st, LV, LV_ICON,
+    _t: { norm, findWord, parsePack, importPack, exportText, makeTask, migrate, talkText }
   };
 })();

@@ -156,6 +156,7 @@ nav button.on{color:var(--accent)}
 <input type="file" id="file" accept=".json,application/json" style="display:none">
 
 <script src="sync.js"></script>
+<script src="words.js"></script>
 <script src="cons.js" defer></script>
 <script>
 "use strict";
@@ -175,6 +176,8 @@ function fix(s) {
   s.deleted = s.deleted || {};
   s.setMod = s.setMod || 0;
   s.consLog = Array.isArray(s.consLog) ? s.consLog : [];
+  s.bank = Array.isArray(s.bank) ? s.bank : [];
+  s.bankSeen = s.bankSeen || {};
   s.cards.forEach(c => {
     c.ex = c.ex || ""; c.src = c.src || ""; c.state = c.state || "new";
     c.ivl = c.ivl || 0; c.ease = c.ease || 2.5; c.reps = c.reps || 0; c.lapses = c.lapses || 0; c.due = c.due || 0; c.step = c.step || 0; c.mod = c.mod || c.added || 0;
@@ -347,7 +350,8 @@ function renderLearn(done) {
   }
   html += `</div>`;
   const ca = window.Cons ? Cons.available() : 0;
-  if (ca && !total) html += `<button class="wide ghost" id="to-cons">💪 Закрепить слова: чтение, письмо, речь (${ca})</button>`;
+  if (ca && !total) html += `<button class="wide ghost" id="to-cons">💪 Закрепить: вспомнить, перевести, сказать (${ca})</button>`;
+  html += Bank.box();
   v.innerHTML = html;
 }
 $("#v-learn").addEventListener("click", e => {
@@ -357,6 +361,7 @@ $("#v-learn").addEventListener("click", e => {
   else if (t.id === "stop") { sess = null; cur = null; renderLearn(); }
   else if (t.id === "go-add") go("add");
   else if (t.id === "to-cons") go("cons");
+  else if (t.dataset.bank) Bank.act(t.dataset.bank);
   else if (t.id === "extra") { S.settings.newPerDay += 5; saveSet(); toast("Лимит на сегодня увеличен. Вернуть можно в «Ещё»."); renderLearn(); }
   else if (t.dataset.g) grade(+t.dataset.g);
   else if (t.dataset.say && cur) speak(cur.en);
@@ -367,6 +372,60 @@ document.addEventListener("keydown", e => {
   if (e.code === "Space" || e.key === "Enter") { e.preventDefault(); if (!shown) show(); else grade(2); }
   else if (shown && "1234".includes(e.key)) grade(+e.key - 1);
 });
+
+// ---------- банк новых слов ----------
+const Bank = (() => {
+  let skip = new Set();
+  const key = w => String(w || "").toLowerCase().trim();
+  const goal = () => S.settings.dailyNew || 3;
+  const addedToday = () => S.cards.filter(c => (c.added || 0) >= dayStart()).length;
+  function list() {
+    const have = new Set(S.cards.map(c => key(c.en))), seen = new Set(), out = [];
+    (window.WORD_BANK || []).concat(S.bank).forEach(x => {
+      const k = key(x && x[0]);
+      if (!k || !x[1] || seen.has(k) || have.has(k) || S.bankSeen[k]) return;
+      seen.add(k); out.push(x);
+    });
+    return out;
+  }
+  function current() { const l = list(); return l.find(x => !skip.has(key(x[0]))) || (skip.clear(), l[0]) || null; }
+  function box() {
+    const n = addedToday(), g = goal(), x = current(), left = list().length;
+    const head = `<div class="box"><h2>🆕 Новые слова <span class="muted" style="font-weight:400">· сегодня ${n} из ${g}${n >= g ? " ✅" : ""}</span></h2>`;
+    if (!x) return head + `<p class="muted" style="margin:0">Банк слов закончился. Новые слова придут с пакетом недели от Claude.</p></div>`;
+    return head + `<div class="center"><div class="word" style="font-size:28px">${esc(x[0])}</div>
+        <button class="say" data-bank="say" aria-label="Озвучить">🔊</button>
+        <div class="trans" style="font-size:19px">${esc(x[1])}</div>
+        ${x[2] ? `<div class="ex">${highlight(x[2], x[0])}</div>` : ""}</div>
+      <div class="row" style="margin-top:14px"><button class="ghost" data-bank="known">Уже знаю</button><button data-bank="learn">➕ Учить</button></div>
+      <div class="center" style="margin-top:4px"><button class="plain" data-bank="skip">Другое слово</button></div>
+      <p class="muted center" style="margin:6px 0 0;font-size:13px">В банке ещё ${left} ${plural(left, "слово", "слова", "слов")}. «Уже знаю» больше не покажется.</p></div>`;
+  }
+  function act(a) {
+    const x = current(); if (!x) return;
+    const k = key(x[0]);
+    if (a === "say") { speak(x[0]); return; }
+    if (a === "skip") skip.add(k);
+    else {
+      S.bankSeen[k] = a === "learn" ? 1 : 2;
+      if (a === "learn") { addCard(x[0], x[1], x[2] || "", "Банк слов"); renderHeader(); toast(`✅ «${x[0]}» добавлено`); }
+      save();
+    }
+    renderLearn();
+  }
+  function add(arr) { // новые слова из пакета Claude
+    const have = new Set(list().map(x => key(x[0])).concat(S.cards.map(c => key(c.en))));
+    let n = 0;
+    arr.forEach(x => {
+      if (!Array.isArray(x) || !x[0] || !x[1]) return;
+      const k = key(x[0]); if (have.has(k) || S.bankSeen[k]) return;
+      have.add(k); S.bank.push([String(x[0]).trim(), String(x[1]).trim(), String(x[2] || "").trim()]); n++;
+    });
+    return n;
+  }
+  return { box, act, add, list };
+})();
+window.Bank = Bank;
 
 // ---------- add ----------
 function addCard(en, ru, ex, src) {
